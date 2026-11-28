@@ -105,7 +105,7 @@ To check the connection, ask your agent **“Use Lore to list the sources for Ac
 
 ### Hosted portfolio
 
-Connect once to query tickets across the boards your login can open. Peer agents see the contexts in their host grant. From the board’s Connect page, copy the portfolio command or run it directly.
+Connect once to query tickets across the boards your login can open. Peer agents see the contexts in their host grant. Open **Connections** from your avatar menu and copy the MCP server URL under **Your portfolio**. Expand **Included projects** to see which boards your account can access. For Claude Code, select its command under **Setup format** or run the command below.
 
 ```sh
 claude mcp add --transport http lore-org-portfolio https://YOUR-LORE-HOST/mcp/-/portfolio

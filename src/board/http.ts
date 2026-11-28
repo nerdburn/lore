@@ -266,7 +266,7 @@ export function createBoardHandler(opts: BoardOptions): BoardHandler {
         const project = context && !portfolio ? bareProject(opts.repos, context) : undefined
         const role = project ? boardRole(project.config, email, admins) : undefined
         // A mistyped MCP URL names a project that isn't here — say so, not "no access".
-        if (context && !portfolio && !project) return send(res, 404, { error: `There's no project called "${context}" on this host — check the URL in your MCP config (the board's Connect Claude Code page has the exact command).` }), true
+        if (context && !portfolio && !project) return send(res, 404, { error: `There's no project called "${context}" on this host — check the URL in your MCP config (the board's Connections page lists the server URLs).` }), true
         if (method === 'GET') {
           const reachable = bareProjects(opts.repos)
             .map((p) => ({ context: p.context, name: p.config.client?.name ?? p.config.project, role: boardRole(p.config, email, admins) }))

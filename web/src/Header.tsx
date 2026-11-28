@@ -45,8 +45,8 @@ export function Header({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
               <Dropdown.Item id="profile" textValue="Profile">
                 <Label>Profile</Label>
               </Dropdown.Item>
-              <Dropdown.Item id="connect" textValue="Connect Claude Code">
-                <Label>Connect Claude Code</Label>
+              <Dropdown.Item id="connect" textValue="Connections">
+                <Label>Connections</Label>
               </Dropdown.Item>
               <Dropdown.Item id="signout" textValue="Sign out">
                 <Label>Sign out</Label>
