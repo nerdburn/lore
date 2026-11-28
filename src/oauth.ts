@@ -31,6 +31,12 @@ const CODE_TTL_MS = 5 * 60_000
 const REQUEST_TTL_MS = 15 * 60_000
 const MAX_CLIENTS = 1000
 export const MCP_SCOPE = 'mcp'
+// Two segments keep this resource distinct from every existing project repo name.
+export const PORTFOLIO_CONTEXT = '-/portfolio'
+const mcpResourcePath = /^\/mcp(?:\/(?:[\w.-]+(?:\/events)?|-\/portfolio))?\/?$/
+export function eventProject(resource: string | undefined): string | undefined {
+  return /^([\w.-]+)\/events$/.exec(resource ?? '')?.[1]
+}
 
 export interface OAuthClient {
   client_id: string
@@ -164,7 +170,8 @@ export function createOAuth(opts: OAuthOptions): OAuthServer {
   function contextOf(resource: string | undefined): string | undefined {
     if (!resource) return undefined
     try {
-      return /^\/mcp\/([\w.-]+)\/?$/.exec(new URL(resource).pathname)?.[1]
+      const path = new URL(resource).pathname
+      return mcpResourcePath.test(path) ? path.slice('/mcp/'.length).replace(/\/$/, '') || undefined : undefined
     } catch {
       return undefined
     }
@@ -206,7 +213,7 @@ export function createOAuth(opts: OAuthOptions): OAuthServer {
     }
     if (path === '/.well-known/oauth-protected-resource' || path.startsWith('/.well-known/oauth-protected-resource/')) {
       const rest = path.slice('/.well-known/oauth-protected-resource'.length) || '/mcp'
-      if (!/^\/mcp(\/[\w.-]+)?\/?$/.test(rest)) return json(res, 404, { error: 'not_found' }), true
+      if (!mcpResourcePath.test(rest)) return json(res, 404, { error: 'not_found' }), true
       const b = base(req)
       json(res, 200, { resource: `${b}${rest.replace(/\/+$/, '')}`, authorization_servers: [b], scopes_supported: [MCP_SCOPE], bearer_methods_supported: ['header'], resource_name: 'lore project memory' })
       return true
@@ -265,7 +272,7 @@ export function createOAuth(opts: OAuthOptions): OAuthServer {
       const challenge = q.get('code_challenge') ?? ''
       if (q.get('code_challenge_method') !== 'S256' || !/^[A-Za-z0-9_-]{43,128}$/.test(challenge)) return back('invalid_request', 'PKCE with S256 is required')
       const resource = q.get('resource') ?? undefined
-      if (resource && !/^\/mcp(\/[\w.-]+)?\/?$/.test(safePath(resource))) return back('invalid_target', 'resource must be this host\'s /mcp/<context>')
+      if (resource && !mcpResourcePath.test(safePath(resource))) return back('invalid_target', 'resource must be this host\'s /mcp/<context>')
       const id = randomBytes(18).toString('base64url')
       log(`authorize "${client.client_name}"${resource ? ` for ${resource}` : ''}`)
       requests.set(id, { id, client, redirect_uri: redirect, ...(q.get('state') ? { state: q.get('state')! } : {}), code_challenge: challenge, ...(resource ? { resource: resource.replace(/\/+$/, '') } : {}), created: now() })

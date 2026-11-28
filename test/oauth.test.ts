@@ -173,6 +173,7 @@ test('oauth: a member signs in on the board, approves, and gets every tool; writ
   // Bound to lore-acme: it opens nothing else.
   const other = await fetch(`${base}/mcp/lore-beta`, { method: 'POST', headers: { authorization: `Bearer ${t.body.access_token}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, body: '{}' })
   assert.equal(other.status, 403)
+  assert.equal((await fetch(base + '/mcp/-/portfolio', { headers: { authorization: 'Bearer ' + t.body.access_token } })).status, 403)
 
   // Refresh rotates: the old refresh token is dead after one use.
   const r1 = await token({ grant_type: 'refresh_token', refresh_token: t.body.refresh_token, client_id: reg.body.client_id })
@@ -236,4 +237,47 @@ test('oauth: redirect rules — https or loopback, loopback may change port', ()
   assert.ok(sameRedirect('http://localhost:1/callback', 'http://localhost:2/callback'))
   assert.ok(!sameRedirect('http://localhost:1/callback', 'http://localhost:2/other'))
   assert.ok(!sameRedirect('https://a.example/cb', 'https://a.example:444/cb'))
+})
+
+test('portfolio OAuth consent and query follow board membership, and the portfolio token cannot open a project', async () => {
+  const url = base + '/mcp/-/portfolio'
+  const meta = await fetch(base + '/.well-known/oauth-protected-resource/mcp/-/portfolio')
+  assert.equal((await meta.json()).resource, url)
+  const { body: registration } = await register()
+  const approval = await authorize(registration.client_id, 'vic@acme.com', { resource: url })
+  assert.equal(approval.shown.portfolio, true)
+  assert.deepEqual(approval.shown.projects.map((p: any) => p.context), ['lore-acme'])
+  const t = await token({ grant_type: 'authorization_code', code: approval.back!.searchParams.get('code')!, client_id: registration.client_id,
+    redirect_uri: approval.redirect, code_verifier: approval.verifier })
+  const client = await connect('-/portfolio', t.body.access_token)
+  try {
+    assert.deepEqual((await client.listTools()).tools.map(t => t.name), ['lore_portfolio_work'])
+    const r = await client.callTool({ name: 'lore_portfolio_work', arguments: {} })
+    assert.ok(!r.isError, JSON.stringify(r))
+    assert.deepEqual(JSON.parse((r.content as any)[0].text).projects.map((p: any) => p.context), ['lore-acme'])
+    assert.equal((await fetch(base + '/mcp/lore-acme', { headers: { authorization: 'Bearer ' + t.body.access_token } })).status, 403)
+  } finally { await client.close() }
+})
+
+test('project Events consent grants a read-only connection bound to its resource', async () => {
+  const path = '/mcp/lore-acme/events'
+  const resource = base + path
+  const meta = await fetch(base + '/.well-known/oauth-protected-resource' + path)
+  assert.equal((await meta.json()).resource, resource)
+  const { body: registration } = await register()
+  const approval = await authorize(registration.client_id, 'jane@acme.com', { resource })
+  assert.equal(approval.shown.context, 'lore-acme')
+  assert.equal(approval.shown.role, 'viewer')
+  const t = await token({ grant_type: 'authorization_code', code: approval.back!.searchParams.get('code')!, client_id: registration.client_id,
+    redirect_uri: approval.redirect, code_verifier: approval.verifier })
+  const client = await connect('lore-acme/events', t.body.access_token)
+  try {
+    assert.deepEqual((await client.listTools()).tools.map(t => t.name), ['lore_project_work'])
+    const r = await client.callTool({ name: 'lore_project_work', arguments: {} })
+    assert.ok(!r.isError, JSON.stringify(r))
+    assert.deepEqual(JSON.parse((r.content as any)[0].text).projects.map((p: any) => p.context), ['lore-acme'])
+    for (const other of ['lore-acme', 'lore-beta/events', '-/portfolio']) {
+      assert.equal((await fetch(base + '/mcp/' + other, { headers: { authorization: 'Bearer ' + t.body.access_token } })).status, 403)
+    }
+  } finally { await client.close() }
 })

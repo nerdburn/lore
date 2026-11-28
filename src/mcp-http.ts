@@ -7,6 +7,11 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js'
 import { createServer } from './commands/mcp.js'
 import { loreHome, resolveContext } from './context.js'
+import { HostedTickets } from './mcp-tickets.js'
+import { bareProject, bareProjects, type BareProject } from './board/access.js'
+import type { LoreConfig } from './config.js'
+import { boardSecret } from './board/auth.js'
+import { eventProject, PORTFOLIO_CONTEXT } from './oauth.js'
 import { serializeFor } from './queue.js'
 
 /**
@@ -37,6 +42,10 @@ import { serializeFor } from './queue.js'
  * clone, so their write tools run one at a time.
  */
 export interface McpHttpOptions {
+  /** Bare project repositories used for read-only ticket queries and Events. */
+  repos?: string
+  /** Stable signing key for event replay cursors. Defaults to the board secret. */
+  ticketCursorSecret?: string
   /** Path of the agents file. Default `<LORE_HOME>/agents.json`. */
   agentsFile?: string
   /** Request header naming the caller. Default `x-exedev-source-vm`. */
@@ -59,7 +68,7 @@ export interface UserAuth {
   /** "lore-acme" from a token's resource URL, when it is bound to one. */
   contextOf(resource: string | undefined): string | undefined
   /** members: every tool; viewers: read tools; undefined: no access. */
-  roleFor(context: string, email: string): 'member' | 'viewer' | undefined
+  roleFor(context: string, email: string, config?: LoreConfig): 'member' | 'viewer' | undefined
   /** WWW-Authenticate for a 401, pointing at the resource metadata. */
   challenge(req: IncomingMessage, context?: string, error?: string): string
 }
@@ -126,6 +135,7 @@ export function createMcpHttpHandler(opts: McpHttpOptions = {}): McpHttpHandler 
   const cwd = opts.cwd ?? process.cwd()
   const idleMs = opts.idleMs ?? 30 * 60_000
   const log = opts.log ?? ((line: string) => console.log(`[mcp] ${line}`))
+  let tickets: HostedTickets | undefined
   const sessions = new Map<string, Session>()
 
   const reaper = setInterval(() => {
@@ -135,6 +145,22 @@ export function createMcpHttpHandler(opts: McpHttpOptions = {}): McpHttpHandler 
     }
   }, 60_000)
   reaper.unref()
+
+  const visibleFor = (principal: string, scope?: string) => {
+    if (!opts.repos) return []
+    let permitted: (p: BareProject) => boolean
+    if (principal.startsWith('user:')) {
+      permitted = p => !!opts.users?.roleFor(p.context, principal.slice(5), p.config)
+    } else {
+      const grant = readAgentsFile(agentsFile)[principal.slice(3)]
+      permitted = p => grantAllows(grant, p.context)
+    }
+    if (scope) {
+      const project = bareProject(opts.repos, scope)
+      return project && permitted(project) ? [project] : []
+    }
+    return bareProjects(opts.repos).filter(permitted)
+  }
 
   async function closeSession(s: Session, why: string): Promise<void> {
     if (!sessions.delete(s.id)) return
@@ -159,6 +185,8 @@ export function createMcpHttpHandler(opts: McpHttpOptions = {}): McpHttpHandler 
   async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Promise<boolean> {
     if (url.pathname !== MCP_PATH && !url.pathname.startsWith(`${MCP_PATH}/`)) return false
     const context = url.pathname.slice(MCP_PATH.length + 1).replace(/\/+$/, '')
+    const projectScope = eventProject(context)
+    const ticketEndpoint = !!opts.repos && (context === PORTFOLIO_CONTEXT || projectScope !== undefined)
     const agent = firstHeader(req, header)
     // Who is calling: a VM the exe.dev edge vouched for, or a person with an
     // OAuth token. The edge strips the header from outside callers, so a
@@ -169,7 +197,7 @@ export function createMcpHttpHandler(opts: McpHttpOptions = {}): McpHttpHandler 
     } else if (opts.users) {
       const users = opts.users
       const bearer = /^Bearer\s+(\S+)$/i.exec(firstHeader(req, 'authorization') ?? '')?.[1]
-      const scoped = /^[\w.-]+$/.test(context) ? context : undefined
+      const scoped = ticketEndpoint || /^[\w.-]+$/.test(context) ? context : undefined
       if (!bearer) {
         deny(res, 401, 'sign in: this endpoint takes an OAuth bearer token (your MCP client will open a browser)', { 'www-authenticate': users.challenge(req, scoped) })
         return true
@@ -184,8 +212,8 @@ export function createMcpHttpHandler(opts: McpHttpOptions = {}): McpHttpHandler 
         deny(res, 403, `this token is for ${bound}, not ${context}`)
         return true
       }
-      const role = scoped ? users.roleFor(scoped, claims.email) : undefined
-      if (scoped && !role) {
+      const role = scoped && !ticketEndpoint ? users.roleFor(scoped, claims.email) : undefined
+      if (scoped && !ticketEndpoint && !role) {
         deny(res, 403, `${claims.email} has no board access to ${context} — ask a host admin to add you (lore board add)`)
         return true
       }
@@ -198,7 +226,7 @@ export function createMcpHttpHandler(opts: McpHttpOptions = {}): McpHttpHandler 
       deny(res, 404, `name the context in the path: ${MCP_PATH}/<context>`)
       return true
     }
-    if (!/^[\w.-]+$/.test(context)) {
+    if (!ticketEndpoint && !/^[\w.-]+$/.test(context)) {
       deny(res, 400, 'context must be a repo name')
       return true
     }
@@ -211,6 +239,18 @@ export function createMcpHttpHandler(opts: McpHttpOptions = {}): McpHttpHandler 
         deny(res, 400, `invalid JSON body: ${err instanceof Error ? err.message : err}`)
         return true
       }
+    }
+
+    if (ticketEndpoint && opts.repos) {
+      const repos = opts.repos
+      const principal = caller.viaOAuth ? 'user:' + caller.actor : 'vm:' + caller.id
+      if (!visibleFor(principal, projectScope).length) {
+        deny(res, 403, 'no accessible projects for this endpoint')
+        return true
+      }
+      tickets ??= new HostedTickets(repos, opts.ticketCursorSecret || boardSecret(), visibleFor)
+      await tickets.handle(req, res, principal, body, projectScope)
+      return true
     }
 
     // An existing session: it must belong to this caller and this context.
@@ -304,6 +344,7 @@ export function createMcpHttpHandler(opts: McpHttpOptions = {}): McpHttpHandler 
     sessions: () => [...sessions.values()].map((s) => ({ agent: s.agent, context: s.context, idleMs: Date.now() - s.lastSeen })),
     close: async () => {
       clearInterval(reaper)
+      await tickets?.close()
       await Promise.all([...sessions.values()].map((s) => closeSession(s, 'shutdown')))
     },
   }

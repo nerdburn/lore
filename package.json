@@ -30,11 +30,14 @@
   "repository": "github:nerdburn/lore",
   "dependencies": {
     "@anthropic-ai/sdk": "^0.113.0",
+    "@modelcontextprotocol/node": "^2.1.2",
     "@modelcontextprotocol/sdk": "^1.29.0",
+    "@modelcontextprotocol/server": "^2.4.0",
     "commander": "^13.1.0",
     "pdfjs-dist": "^6.3.289",
     "yaml": "^2.7.0",
-    "zod": "^3.24.0"
+    "zod": "^3.24.0",
+    "zod4": "npm:zod@^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^22.13.0",

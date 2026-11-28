@@ -2,7 +2,7 @@
 
 Lore is a Model Context Protocol (MCP) server that gives an agent memory for a client project. Ask “What are we already working on, who asked for it, and where did we agree to it?” The agent can search conversations, meetings, docs and tickets, follow links to the original evidence, and update tracked work when asked.
 
-Each project has a private Git repository, called its **context repo**, separate from the code repos it tracks. **Sync** imports source material. Optional **extraction** turns it into requests, decisions, roadmap entries and reports. An optional **web board** lets people manage tickets, triage requests and edit project goals. If your team already hosts Lore, skip to [Connect an MCP client](#connect-an-mcp-client).
+Each project has a private Git repository, called its **context repo**, separate from the code repos it tracks. **Sync** imports source material. Optional **extraction** turns it into requests, decisions, roadmap entries and reports. An optional **web board** lets people manage tickets, triage requests and edit project goals. If your team already hosts Lore, skip to [Connect an MCP client](#connect-an-mcp-client). Background agents can also [watch for blocked P1 tickets](#mcp-events) in one project or across a portfolio.
 
 ## Install Lore
 
@@ -102,6 +102,43 @@ ssh "$host" lore agents allow acme-agent lore-acme
 Configure that agent’s HTTP MCP client with `https://lore-mcp.int.exe.xyz/mcp/lore-acme`. Peer access works with the web board switched off. [Peer-agent setup](docs/DEPLOY_EXE.md#6-giving-another-vms-agent-access--the-hosted-mcp-endpoint) · [Laptop OAuth](docs/DEPLOY_EXE.md#10-mcp-from-laptops--oauth)
 
 To check the connection, ask your agent **“Use Lore to list the sources for Acme and tell me when they last synced.”** Then try **“Which requests are already covered by open tickets? Show me the evidence.”** Run `lore mcp --list-tools` to see the full tool list and which tools write to project memory.
+
+### Hosted portfolio
+
+Connect once to query tickets across the boards your login can open. Peer agents see the contexts in their host grant. From the board’s Connect page, copy the portfolio command or run it directly.
+
+```sh
+claude mcp add --transport http lore-org-portfolio https://YOUR-LORE-HOST/mcp/-/portfolio
+```
+
+Ask **“Which P1 tickets are blocked across my projects?”** The read-only `lore_portfolio_work` tool returns matching tickets, board links, per-project counts and a paging offset. It defaults to blocked work in active projects. Use `context`, `key` and `status: "all"` to read a ticket after an alert. Project memory search and edits use the existing project connection.
+
+## MCP Events
+
+A project agent can alert its team when a P1 ticket gets blocked. A personal management agent can use the same event to watch every active project it can read. Lore exposes `ticket.high_priority_blocked` when a ticket is created both P1 and blocked, moves to blocked while P1, or rises to P1 while blocked. For changes imported from another tracker, the event becomes available after Lore syncs it.
+
+| Watch scope | Hosted MCP endpoint | Read the ticket after an event |
+| --- | --- | --- |
+| One project, for example Jointly | `/mcp/lore-jointly/events` | `lore_project_work` with `key` and `status: "all"` |
+| All accessible active projects | `/mcp/-/portfolio` | `lore_portfolio_work` with `context`, `key` and `status: "all"` |
+
+Use the full HTTPS URL on your Lore host. Both endpoints are read-only. People sign in with board OAuth and peer agents use their VM grant. Lore checks access on each poll. The project URL fixes the scope even if the caller has access to other projects. On the portfolio URL, omit `arguments.context` to watch the portfolio or set it to a repo name such as `lore-jointly` to watch just that project. The existing `/mcp/lore-jointly` connection serves the usual project memory and editing tools.
+
+### Run a blocker watch
+
+Use a background client that supports the MCP Events **poll** delivery mode and protocol revision `2026-07-28`. A chat client that only calls tools can still query current blockers. The polling loop runs in the agent’s scheduler.
+
+1. **Discover and start.** Call `server/discover`, confirm `io.modelcontextprotocol/events`, then call `events/list` to find the event and its delivery mode. On either endpoint, make the first `events/poll` call with these subscription parameters:
+
+   ```json
+   { "name": "ticket.high_priority_blocked", "arguments": {}, "cursor": null }
+   ```
+
+   The first response establishes the starting position. Save its cursor. For a one-time starting summary, query the endpoint’s work tool with `{"status":"blocked","priority":"P1"}` and follow `nextOffset` through the results.
+2. **Handle a change.** Each event carries a stable `eventId`, a timestamp, and `data` with the context, ticket key, status and priority. Read the ticket’s **current** state before alerting. A ticket may have been unblocked between polls. For example, a management agent can post the ticket title, assignee and board link to its owner’s thread if the blocker still needs attention.
+3. **Resume reliably.** Save the cursor after successfully handling each batch and deduplicate by `eventId` on retries. Poll immediately while `hasMore` is true, then wait `nextPollMs`. Keep cursors separate by endpoint, identity and subscription arguments. When `truncated` is true, reconcile against the current P1 blockers. Newly accessible projects start at their current tracker.
+
+The [MCP Events specification](https://modelcontextprotocol.io/extensions/events/overview) describes discovery, polling and cursor handling.
 
 ## Link more sources
 

@@ -32,8 +32,9 @@ export function ConnectPage({ onUnauthorized }: { onUnauthorized: () => void }) 
         ) : projects.length === 0 ? (
           <p className="text-sm text-muted">You aren't on any project's board yet.</p>
         ) : (
-          projects.map((p) => {
-            const cmd = `claude mcp add --transport http lore-${p.context.replace(/^lore-/, '')} ${origin}/mcp/${p.context}`
+          [{ context: '-/portfolio', project: 'Portfolio · tickets across projects', client: null, role: 'viewer' }, ...projects].map((p) => {
+            const name = p.context === '-/portfolio' ? 'lore-org-portfolio' : 'lore-' + p.context.replace(/^lore-/, '')
+            const cmd = `claude mcp add --transport http ${name} ${origin}/mcp/${p.context}`
             return (
               <Card key={p.context} className="p-5">
                 <div className="mb-2 flex items-center justify-between">
