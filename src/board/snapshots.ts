@@ -1,3 +1,4 @@
+import type { BlockedChange } from '../blocked-events.js'
 import { execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
@@ -10,6 +11,27 @@ import { bareProjects, type BareProject } from './access.js'
 
 const run = promisify(execFile)
 type Counts = Record<WorkStatus, number>
+export async function trackerBlob(repo: string, project: BareProject): Promise<string | null> {
+  const path = workFile(workPrefix(project.config))
+  const { stdout } = await run('git', ['-C', repo, 'ls-tree', 'HEAD', '--', path])
+  if (!stdout) return null
+  const oid = /^\d+ blob ([0-9a-f]+)\t/.exec(stdout)?.[1]
+  if (!oid) throw new Error('Invalid tracker entry in the Git tree')
+  return oid
+}
+
+async function parseTrackerBlob(repo: string, oid: string, part: 'items' | 'blocked'): Promise<unknown> {
+  const source = import.meta.url.endsWith('.ts')
+  const worker = fileURLToPath(new URL(source ? './build-snapshot.ts' : './build-snapshot.js', import.meta.url))
+  const { stdout } = await run(process.execPath, [...(source ? ['--import', import.meta.resolve('tsx')] : []), worker, repo, oid, part],
+    { maxBuffer: 64 * 1024 * 1024 })
+  return JSON.parse(stdout)
+}
+
+export async function readBlockedBlob(repo: string, oid: string | null): Promise<BlockedChange[]> {
+  return oid ? await parseTrackerBlob(repo, oid, 'blocked') as BlockedChange[] : []
+}
+
 interface Snapshot { items: WorkItemSummary[]; counts: Counts }
 export function emptyBoardCounts(): Counts {
   return Object.fromEntries(WORK_STATUSES.map(status => [status, 0])) as Counts
@@ -41,10 +63,8 @@ export class BoardSnapshots {
   async read<K extends keyof Snapshot>(project: BareProject, part: K): Promise<Snapshot[K]> {
     const repo = resolve(this.repos, project.context + '.git')
     const path = workFile(workPrefix(project.config))
-    const { stdout } = await run('git', ['-C', repo, 'ls-tree', 'HEAD', '--', path])
-    if (!stdout) return ({ items: [], counts: emptyBoardCounts() })[part]
-    const oid = /^\d+ blob ([0-9a-f]+)\t/.exec(stdout)?.[1]
-    if (!oid) throw new Error('Invalid tracker entry in the Git tree')
+    const oid = await trackerBlob(repo, project)
+    if (!oid) return ({ items: [], counts: emptyBoardCounts() })[part]
     const dir = join(this.root, createHash('sha256').update(JSON.stringify([repo, path])).digest('hex'))
     try {
       const cached = JSON.parse(await readFile(join(dir, part + '.json'), 'utf8'))
@@ -63,11 +83,7 @@ export class BoardSnapshots {
   }
 
   private async build(repo: string, oid: string, dir: string): Promise<Snapshot> {
-    const source = import.meta.url.endsWith('.ts')
-    const worker = fileURLToPath(new URL(source ? './build-snapshot.ts' : './build-snapshot.js', import.meta.url))
-    const { stdout } = await run(process.execPath, [...(source ? ['--import', import.meta.resolve('tsx')] : []), worker, repo, oid],
-      { maxBuffer: 64 * 1024 * 1024 })
-    const items: WorkItemSummary[] = JSON.parse(stdout)
+    const items = await parseTrackerBlob(repo, oid, 'items') as WorkItemSummary[]
     const counts = count(items)
     try {
       await mkdir(dir, { recursive: true, mode: 0o700 })

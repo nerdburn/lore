@@ -75,13 +75,13 @@ export function www(opts: WwwOptions): { close(): Promise<void>; ready: Promise<
         verify: oauth.verify,
         contextOf: oauth.contextOf,
         challenge: oauth.challenge,
-        roleFor: (context, email) => {
-          const p = bareProject(opts.repos, context)
-          return p ? boardRole(p.config, email, admins) : undefined
+        roleFor: (context, email, config) => {
+          const current = config ?? bareProject(opts.repos, context)?.config
+          return current ? boardRole(current, email, admins) : undefined
         },
       }
     : undefined
-  const mcp: McpHttpHandler | undefined = opts.mcp === false ? undefined : createMcpHttpHandler({ agentsFile: opts.agents, ...(users ? { users } : {}) })
+  const mcp: McpHttpHandler | undefined = opts.mcp === false ? undefined : createMcpHttpHandler({ repos: opts.repos, ticketCursorSecret: secret, agentsFile: opts.agents, ...(users ? { users } : {}) })
   const hostStatus = () => ({
     generated: new Date().toISOString(),
     clients: clientStatuses(opts.repos),

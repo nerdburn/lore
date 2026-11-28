@@ -201,6 +201,7 @@ export interface Comment {
 export const SOURCE_NAME: Record<string, string> = { board: 'Board', jira: 'Jira', github: 'GitHub', linear: 'Linear', slack: 'Slack' }
 
 export interface OAuthRequest {
+  portfolio?: boolean
   client: string
   redirect: string
   context: string | null

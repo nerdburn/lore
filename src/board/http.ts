@@ -22,7 +22,7 @@ import { BoardSnapshots, emptyBoardCounts } from './snapshots.js'
 import type { LoreConfig } from '../config.js'
 import { boardSecret, CodeStore, cookieHeader, normalizeEmail, RateLimiter, readCookie, SessionSigner, type Session } from './auth.js'
 import { codeEmail, createSendMail, emailConfigFromEnv, type SendMail } from './email.js'
-import type { OAuthServer } from '../oauth.js'
+import { eventProject, PORTFOLIO_CONTEXT, type OAuthServer } from '../oauth.js'
 import { boardPeople, profilesFile, readProfiles, updateProfile, visiblePeople } from './profiles.js'
 
 /**
@@ -259,21 +259,25 @@ export function createBoardHandler(opts: BoardOptions): BoardHandler {
       if (oauthReq && opts.oauth) {
         const r = opts.oauth.request(oauthReq[1])
         if (!r) return send(res, 404, { error: 'this sign-in request has expired — start again from your MCP client' }), true
-        const context = opts.oauth.contextOf(r.resource)
-        const project = context ? bareProject(opts.repos, context) : undefined
+        const resource = opts.oauth.contextOf(r.resource)
+        const eventContext = eventProject(resource)
+        const context = eventContext ?? resource
+        const portfolio = context === PORTFOLIO_CONTEXT
+        const project = context && !portfolio ? bareProject(opts.repos, context) : undefined
         const role = project ? boardRole(project.config, email, admins) : undefined
         // A mistyped MCP URL names a project that isn't here — say so, not "no access".
-        if (context && !project) return send(res, 404, { error: `There's no project called "${context}" on this host — check the URL in your MCP config (the board's Connect Claude Code page has the exact command).` }), true
+        if (context && !portfolio && !project) return send(res, 404, { error: `There's no project called "${context}" on this host — check the URL in your MCP config (the board's Connect Claude Code page has the exact command).` }), true
         if (method === 'GET') {
           const reachable = bareProjects(opts.repos)
             .map((p) => ({ context: p.context, name: p.config.client?.name ?? p.config.project, role: boardRole(p.config, email, admins) }))
             .filter((p) => p.role)
-          return send(res, 200, { client: r.client.client_name, redirect: new URL(r.redirect_uri).host, context: context ?? null, role: role ?? null, projects: reachable }), true
+          return send(res, 200, { client: r.client.client_name, redirect: new URL(r.redirect_uri).host, context: portfolio ? null : context ?? null, portfolio, role: eventContext && role ? 'viewer' : role ?? null, projects: reachable }), true
         }
         if (method === 'POST') {
           const body = await readBody(req)
           const approve = body.approve === true
-          if (approve && context && !role) return send(res, 403, { error: `you don't have access to ${context}` }), true
+          if (approve && portfolio && !bareProjects(opts.repos).some(p => boardRole(p.config, email, admins))) return send(res, 403, { error: 'no accessible portfolio projects' }), true
+          if (approve && context && !portfolio && !role) return send(res, 403, { error: `you don't have access to ${context}` }), true
           const redirect = opts.oauth.decide(r.id, email, approve)
           log(`${email} ${approve ? 'approved' : 'denied'} MCP access for "${r.client.client_name}"${context ? ` to ${context}` : ''}`)
           return send(res, 200, { redirect }), true

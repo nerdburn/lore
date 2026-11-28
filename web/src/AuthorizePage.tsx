@@ -65,12 +65,12 @@ export function AuthorizePage({ id, me, onUnauthorized }: { id: string; me: Me; 
                   )
                 ) : req.projects.length ? (
                   <div className="flex flex-col gap-1.5">
-                    <span className="text-muted">Any project you can open on the board:</span>
+                    <span className="text-muted">{req.portfolio ? 'Read tickets and receive blocker alerts across these projects' : 'Any project you can open on the board:'}</span>
                     {req.projects.map((p) => (
                       <div key={p.context} className="flex items-center justify-between">
                         <span>{p.name}</span>
                         <Chip size="sm" variant="soft">
-                          {ROLE[p.role]}
+                          {req.portfolio ? 'read only' : ROLE[p.role]}
                         </Chip>
                       </div>
                     ))}
