@@ -79,7 +79,7 @@ export function AuthorizePage({ id, me, onUnauthorized }: { id: string; me: Me; 
                   <span className="text-danger">You aren't on any project's board yet.</span>
                 )}
               </div>
-              <p className="text-xs text-muted">Access follows your board role: if you're removed from a board, this app loses it too. Revoke any time under Connect Claude Code.</p>
+              <p className="text-xs text-muted">Access follows your board membership. You can revoke this connection from Connections in the account menu.</p>
               <div className="flex justify-end gap-2">
                 <Button variant="secondary" isPending={busy === 'deny'} isDisabled={Boolean(busy)} onPress={() => void decide(false)}>
                   Deny

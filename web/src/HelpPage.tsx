@@ -47,7 +47,7 @@ export function HelpPage({ me }: { me: Me }) {
               <strong>Your profile.</strong> Set your name and photo under {link({ name: 'profile' }, 'Profile')}.
             </li>
             <li>
-              <strong>Claude Code.</strong> Give your own Claude Code the project's memory: {link({ name: 'connect' }, 'Connect Claude Code')} has the command for each project you can open.
+              Open {link({ name: 'connect' }, 'Connections')} in your account menu to connect an MCP client to your portfolio or an individual project.
             </li>
           </ul>
           <p>
