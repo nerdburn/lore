@@ -31,6 +31,14 @@ tickets in parallel. `LORE_MAX_NEW` still limits starts per dispatcher pass.
 The claim checks capacity and rank again on a competing push. Existing runs
 continue to receive their heartbeats and stage updates.
 
+Set `LORE_QUEUE_LABEL=up-next` to dispatch from the committed queue. In Lore
+rank order, the bridge considers labeled `todo` tickets assigned to the runner
+or still unassigned. It skips claimed tickets, other assignees and `no-agent`.
+Lore rechecks these conditions and capacity when it claims the ticket, and
+assigns an unassigned ticket in the same write. Give each repository on a
+shared tracker a distinct queue label. Run `lore_bridge.py queue-preview`
+with the same environment to inspect eligibility without starting work.
+
 ## Setup
 
 Settings live in one small file beside the script (`lore-bridge.env.sh`):
