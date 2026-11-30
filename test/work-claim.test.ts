@@ -200,3 +200,25 @@ test('dispatch rechecks file rank and capacity on the claim, including work star
   workMove(root, first.key, 'done', { reason: 'Accepted' }, opts)
   assert.equal(workClaim(root, second.key, dispatch, opts).outcome, 'claimed')
 })
+
+test('committed dispatch checks the current queue even for a self-assigned P1', () => {
+  const root = makeContextRepo()
+  const opts = { context: root, quiet: true }
+  const dispatch = { holder: 'enso:athena', nextFor: 'Athena', queueLabel: 'up-next' }
+  const add = (title: string, extra = {}) => workAdd(root, { title, labels: ['up-next'], ...extra }, opts)
+  const interrupt = add('Member Assistants foundation', { assignee: 'Athena', priority: 'P1', labels: [] })
+  add('Waiting on design', { status: 'blocked' })
+  const human = add('Shawn’s mobile build', { assignee: 'Shawn' })
+  add('Confirm partner terms', { labels: ['up-next', 'no-agent'] })
+  const workshop = add('Profile workshop preview')
+  const followup = add('Another committed ticket', { assignee: 'Athena' })
+  for (const key of [interrupt.key, human.key, followup.key]) {
+    assert.throws(() => workClaim(root, key, dispatch, opts), /no longer next/)
+  }
+  const { item: admitted } = workClaim(root, workshop.key, dispatch, opts)
+  assert.equal(admitted.assignee, 'Athena')
+  assert.deepEqual(admitted.history.at(-1)?.change.assignee, [null, 'Athena'])
+  assert.throws(() => workClaim(root, followup.key, dispatch, opts), /work in flight/)
+  workRelease(root, workshop.key, { holder: dispatch.holder, status: 'done', reason: 'Workshop finished' }, opts)
+  assert.equal(workClaim(root, followup.key, dispatch, opts).outcome, 'claimed')
+})

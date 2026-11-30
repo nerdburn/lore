@@ -29,6 +29,7 @@ import {
   type ExternalRef,
   type LoreWorkItem,
   type WorkClaim,
+  type WorkFields,
   type RankTarget,
   type WorkItemSummary,
   type WorkPriority,
@@ -474,6 +475,7 @@ export class DispatchDeferredError extends Error {}
 export interface WorkClaimInput {
   /** Admission check for a fresh dispatch. Re-evaluated on a competing push. */
   nextFor?: string
+  queueLabel?: string
   maxInFlight?: number
   /** Who is claiming; defaults to the caller. */
   holder?: string
@@ -552,6 +554,7 @@ export function workClaim(cwd: string, key: string, input: WorkClaimInput, opts:
   const status = requireStatus(input.status)
   const reason = input.reason?.trim()
   if (input.force && !reason) throw new Error('work claim: --force needs --reason — taking a ticket from its holder is recorded with why')
+  if (input.queueLabel !== undefined && (!input.nextFor || !input.queueLabel.trim())) throw new Error('work claim: --queue-label needs a label and --next-for')
   const res = decideAndPush(cwd, opts, (items, actor, at) => {
     const item = requireItem(items, key)
     const holder = input.holder?.trim() || actor
@@ -562,7 +565,11 @@ export function workClaim(cwd: string, key: string, input: WorkClaimInput, opts:
       const assigned = (i: LoreWorkItem) => i.assignee?.trim().toLowerCase() === assignee
       const busy = items.filter(i => inFlight(i) && (i.claim?.holder === holder || assigned(i)))
       if (busy.length >= limit) throw new DispatchDeferredError(`work claim: ${assignee} has work in flight (${busy.map(i => i.key).join(', ')})`)
-      const next = items.find(i => assigned(i) && i.status === 'todo' && !i.claim)
+      const next = items.find(i => {
+        if (i.status !== 'todo' || i.claim) return false
+        if (!input.queueLabel) return assigned(i)
+        return (!i.assignee || assigned(i)) && hasLabel(i.labels, input.queueLabel) && !hasLabel(i.labels, 'no-agent')
+      })
       if (next !== item) throw new DispatchDeferredError(`work claim: ${item.key} is no longer next for ${assignee}`)
     }
     const held = item.claim
@@ -584,7 +591,9 @@ export function workClaim(cwd: string, key: string, input: WorkClaimInput, opts:
     const outcome: ClaimOutcome = !held ? 'claimed' : !mine ? 'taken' : before !== after || (status && status !== item.status) ? 'updated' : 'renewed'
     if (outcome !== 'renewed') {
       const why = reason ?? (outcome === 'claimed' ? `claimed by ${holder}` : outcome === 'taken' ? `taken over by ${holder}` : `${holder} moved it to ${claim.stage ?? toStatus}`)
-      applyChange(item, status ? { status } : {}, { at, by: actor, via: opts.via ?? 'cli', reason: why }, before !== after ? { claim: [before, after] } : {})
+      const fields: WorkFields = { status }
+      if (input.queueLabel && !item.assignee) fields.assignee = input.nextFor!.trim()
+      applyChange(item, fields, { at, by: actor, via: opts.via ?? 'cli', reason: why }, before !== after ? { claim: [before, after] } : {})
     }
     return { touched: [item.key], message: `claim ${item.key} ${after}${outcome === 'renewed' ? ' (renewed)' : ''}`, result: { item, outcome } }
   })

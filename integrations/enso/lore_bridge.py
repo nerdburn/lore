@@ -19,6 +19,7 @@ Configuration (environment):
   LORE_ASSIGNEE   tickets assigned to this name are started           dispatch
   ENSO_PROJECT    enso project key new tasks go to                    dispatch
   ENSO_WORKSPACE  enso workspace (enso sets it for jobs and hooks)    required
+  LORE_QUEUE_LABEL  optional committed queue in Lore rank order, including unassigned work
   LORE_MAX_NEW    most tickets to start per run (default 3)
   LORE_MAX_IN_FLIGHT  concurrent tickets per runner/assignee in this project (default 1)
   LORE_STATUS_MAP JSON {"<enso stage>": "<lore status>"} overriding the defaults
@@ -109,6 +110,8 @@ def claim(key: str, *, fresh: bool = False, **fields: str | None) -> bool:
             args += [f"--{flag}", value]
     if fresh:
         args += ["--next-for", env("LORE_ASSIGNEE"), "--max-in-flight", env("LORE_MAX_IN_FLIGHT", "1")]
+        if label := os.environ.get("LORE_QUEUE_LABEL"):
+            args += ["--queue-label", label]
     code, result = lore(*args, ok=(0, HELD, DEFERRED))
     if code == DEFERRED:
         raise DispatchDeferred(result["deferred"])
@@ -175,6 +178,38 @@ def reconcile(ticket: dict) -> str | None:
     return None
 
 
+def carries_label(ticket: dict, label: str) -> bool:
+    wanted = " ".join(label.lower().split())
+    return any(" ".join(value.lower().split()) == wanted for value in ticket.get("labels") or [])
+
+
+def queue_candidates(tickets: list[dict], assignee: str, label: str) -> list[dict]:
+    ready = []
+    for ticket in tickets:
+        if ticket.get("status") != "todo" or ticket.get("claim"):
+            continue
+        owner = (ticket.get("assignee") or "").strip().lower()
+        if label:
+            if not carries_label(ticket, label) or carries_label(ticket, "no-agent") or owner not in ("", assignee):
+                continue
+        elif owner != assignee:
+            continue
+        ready.append(ticket)
+    return ready
+
+
+def queue_preview() -> None:
+    label = env("LORE_QUEUE_LABEL")
+    _, tickets = lore("work", "list", "--json")
+    ready = queue_candidates(tickets, env("LORE_ASSIGNEE").strip().lower(), label)
+    for ticket in tickets:
+        if carries_label(ticket, label) and ticket not in ready:
+            reason = ticket.get("status") if ticket.get("status") != "todo" else (
+                "claimed" if ticket.get("claim") else "no-agent" if carries_label(ticket, "no-agent") else ticket.get("assignee"))
+            print(f"{ticket['key']}: skipping ({reason})")
+    print("Eligible in Lore rank order: " + (", ".join(t["key"] for t in ready) or "none"))
+
+
 def dispatch() -> None:
     holder, assignee = env("LORE_HOLDER"), env("LORE_ASSIGNEE").lower()
     lore("work", "renew", "--holder", holder, "--json")
@@ -185,7 +220,7 @@ def dispatch() -> None:
             line = reconcile(t)
             if line:
                 lines.append(line)
-    fresh = [t for t in tickets or [] if not t.get("claim") and t.get("status") == "todo" and str(t.get("assignee") or "").lower() == assignee]
+    fresh = queue_candidates(tickets or [], assignee, os.environ.get("LORE_QUEUE_LABEL", ""))
     for t in fresh[: int(os.environ.get("LORE_MAX_NEW", "3"))]:
         try:
             lines.append(start(t, fresh=True))
@@ -217,7 +252,7 @@ def transition() -> None:
 
 
 if __name__ == "__main__":
-    commands = {"dispatch": dispatch, "transition": transition}
+    commands = {"dispatch": dispatch, "transition": transition, "queue-preview": queue_preview}
     if len(sys.argv) != 2 or sys.argv[1] not in commands:
-        sys.exit("usage: lore_bridge.py dispatch | transition")
+        sys.exit("usage: lore_bridge.py dispatch | transition | queue-preview")
     commands[sys.argv[1]]()
