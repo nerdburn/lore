@@ -102,7 +102,7 @@ if (existsSync(join(root, '.env'))) process.loadEnvFile(join(root, '.env'))
 program
   .name('lore')
   .description('Git-native project memory for agents. Everything derived, except what you explicitly remember.')
-  .version('0.5.6')
+  .version('0.5.7')
 
 program
   .command('init')
@@ -448,6 +448,7 @@ contextual(
     .option('--holder <who>', 'who holds it, e.g. enso:athena (default: you)')
     .option('--ref <id>', "the holder's own id for this run, e.g. an enso task ref")
     .option('--next-for <assignee>', 'fresh dispatch only: require the next ranked assigned ticket and free capacity')
+    .option('--queue-label <label>', 'with --next-for, claim the first eligible labeled ticket in rank order, including unassigned work')
     .option('--max-in-flight <count>', 'capacity for --next-for (default 1)', Number)
     .option('--stage <name>', 'where the run is: build, review, qa…')
     .option('--url <url>', 'a link to the run')
