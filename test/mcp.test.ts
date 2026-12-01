@@ -47,6 +47,7 @@ test('mcp: exposes the registered tools including read-only Load', async () => {
     'lore_status',
     'lore_sync_now',
     'lore_work_add',
+    'lore_work_batch',
     'lore_work_claim',
     'lore_work_comment',
     'lore_work_label',
