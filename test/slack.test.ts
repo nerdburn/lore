@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { afterEach, test } from 'node:test'
-import { parse } from 'yaml'
+import { parse, stringify } from 'yaml'
 import { slack, SLACK_REACTIONS } from '../src/connectors/slack.js'
 import type { ConnectorContext } from '../src/types.js'
 
@@ -284,6 +284,21 @@ test('slack: a channel that fails mid-fetch is reported and keeps its cursor; th
   assert.deepEqual(errors, ['#acme-dev: slack conversations.history: internal_error'])
   assert.equal((nextCursor.C0ACME as { ts: string }).ts, daysAgo(1))
   assert.deepEqual(nextCursor.C0DEV, { ts: daysAgo(3), threads: {} }, 'the failed channel is retried from its old cursor next run')
+})
+
+test('slack: a Google Doc or Sheet shared in a message is a link, not an attachment to download', async () => {
+  const s = fakeSlack()
+  const sheet = { id: 'F9', name: 'Sample list', mimetype: 'application/vnd.google-apps.spreadsheet', url_private: 'https://docs.google.com/spreadsheets/d/abc/edit' }
+  const image = { id: 'F1', name: 'banner.png', mimetype: 'image/png', size: 12, url_private: 'https://files.slack.com/files-pri/T-F1/banner.png' }
+  s.history.C0ACME = [{ ts: daysAgo(5), user: 'U0PRIYA', text: 'here is the sheet', files: [sheet, image] }]
+  const first = await slack.fetch(ctx())
+  assert.match(first.docs[0].text, /Attachment: "Sample list"/, 'the message still says a sheet was shared')
+  const ref = first.docs[0].permalink!
+  const attachmentCtx = { config: ctx().config, log: () => {}, readFile: (p: string) => first.files?.[p] }
+  assert.deepEqual((await slack.attachments!(attachmentCtx, [ref])).map((f) => f.sourceId), ['F1'])
+  // An index written before this rule still lists the sheet; it is not offered for download either.
+  const old = { [ref]: { channel: '#acme', files: [{ ref, sourceId: 'F9', name: 'Sample list', url: sheet.url_private }] } }
+  assert.deepEqual(await slack.attachments!({ ...attachmentCtx, readFile: () => stringify(old) }, [ref]), [])
 })
 
 test('slack: retains file-only messages and replies, and keeps file metadata across incremental syncs', async () => {

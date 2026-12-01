@@ -44,6 +44,16 @@ export function explicitPrReference(item: LoreWorkItem, pr: PullRequest): string
   return undefined
 }
 
+/**
+ * When work on a PR last happened. GitHub's updated_at also moves on a label,
+ * a comment or a deleted branch — one bulk cleanup made 265 PRs merged over
+ * three months earlier count as recent again (Marble, 2026-11-19), a quarter
+ * of every ticket's candidates.
+ */
+function lastWorked(pr: PullRequest): string {
+  return pr.state === 'open' ? pr.updated_at : pr.merged_at ?? pr.closed_at ?? pr.updated_at
+}
+
 function readPullRequests(root: string, config: LoreConfig): PullRequest[] {
   const repos = (config.sources.github?.repos ?? []) as string[]
   return repos.flatMap(repo => {
@@ -72,7 +82,7 @@ export async function reconcileDelivery(root: string, config: LoreConfig, opts: 
   const cutoff = new Date(new Date(at).getTime() - 90 * 86_400_000).toISOString()
   const pairs = snapshot.filter(i => i.status !== 'archived').flatMap(item =>
     prs.filter(pr => item.related_prs?.some(p => p.url === pr.url)
-      || (item.state === 'open' && (pr.state === 'open' || pr.updated_at >= cutoff || explicitPrReference(item, pr))))
+      || (item.state === 'open' && (pr.state === 'open' || lastWorked(pr) >= cutoff || explicitPrReference(item, pr))))
       .map(pr => ({ item, pr, hash: pairHash(item, pr), reference: explicitPrReference(item, pr) })),
   )
   const cachePath = join(root, 'context/delivery/matches.json')
@@ -94,8 +104,12 @@ export async function reconcileDelivery(root: string, config: LoreConfig, opts: 
   })
   let evaluated = 0
   if (opts.apiKey) {
+    // Known relationships first, then the most recent work: an open ticket's
+    // delivery is far likelier among this week's PRs than last quarter's, and
+    // a new ticket adds a pair for every PR in the window, so in rank order
+    // it waited behind every older ticket's whole backlog.
     const priority = (p: typeof pairs[number]) => p.reference || p.item.related_prs?.some(link => link.url === p.pr.url) ? 1 : 0
-    const queue = pending.sort((a, b) => priority(b) - priority(a)).slice(0, MAX_PAIRS)
+    const queue = pending.sort((a, b) => priority(b) - priority(a) || lastWorked(b.pr).localeCompare(lastWorked(a.pr))).slice(0, MAX_PAIRS)
     // Bounded batches keep full ticket descriptions available without an
     // all-backlog prompt. No lexical filter silently excludes unusual wording.
     for (let n = 0; n < queue.length; n += BATCH_SIZE) {

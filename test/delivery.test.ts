@@ -325,3 +325,36 @@ test('work: a table read twice gives independent copies', () => {
   assert.equal(second[0].title, ticket().title)
   assert.equal(second[0].history.length, 0)
 })
+
+test('delivery: a closed PR is dated by when it was merged or closed, not by a later label or comment', async () => {
+  const stale = pr(42, { body: 'Different wording', state: 'closed', merged: true, draft: false, merged_at: '2026-05-01T10:00:00Z', closed_at: '2026-05-01T10:00:00Z', updated_at: '2026-09-30T10:00:00Z' })
+  const recent = pr(43, { body: 'Different wording', state: 'closed', merged: true, draft: false, merged_at: '2026-09-20T10:00:00Z', closed_at: '2026-09-20T10:00:00Z', updated_at: '2026-09-20T10:00:00Z' })
+  const { root, config } = fixture([ticket()], [stale, recent])
+  const jev = fakeJev(0.01, 0.01)
+  const r = await reconcileDelivery(root, config, { at: AT, apiKey: 'test', fetch: jev.fetch })
+  assert.equal(r.evaluated, 1, 'only the PR worked on inside the window is assessed')
+  assert.equal(r.pending, 0)
+  const referenced = fixture([ticket()], [{ ...stale, body: 'Implements ACM-1.' }])
+  await reconcileDelivery(referenced.root, referenced.config, { at: AT })
+  assert.equal(rows(referenced.root)[0].related_prs?.[0].number, 42, 'an explicit reference still links an old PR')
+})
+
+test('delivery: the queue takes the most recent work first', async () => {
+  const day = (n: number) => `2026-09-${String(n).padStart(2, '0')}T10:00:00Z`
+  const prs = Array.from({ length: 61 }, (_, n) => pr(100 + n, { body: 'Different wording', state: 'closed', merged: true, draft: false, merged_at: day(1 + (n % 28)), updated_at: day(28) }))
+  prs[7] = pr(107, { body: 'Different wording', state: 'closed', merged: true, draft: false, merged_at: '2026-08-01T10:00:00Z', updated_at: day(28) })
+  const { root, config } = fixture([ticket('ACM-1'), ticket('ACM-2'), ticket('ACM-3'), ticket('ACM-4')], prs)
+  const seen: number[] = []
+  const fetch = (async (_url: unknown, init: RequestInit) => {
+    const input = JSON.parse(String(init.body))
+    for (const s of input.state) seen.push(s.pr.number)
+    return new Response(JSON.stringify({ answers: Object.fromEntries(Object.keys(input.questions).map(key => [key, { noul: 0.01 }])) }))
+  }) as Fetch
+  const first = await reconcileDelivery(root, config, { at: AT, apiKey: 'test', fetch })
+  assert.equal(first.evaluated, 240)
+  assert.equal(first.pending, 4)
+  assert.ok(!seen.includes(107), 'the oldest PR waits for every ticket, whatever its rank')
+  seen.length = 0
+  await reconcileDelivery(root, config, { at: AT, apiKey: 'test', fetch })
+  assert.deepEqual(seen, [107, 107, 107, 107])
+})
