@@ -24,6 +24,7 @@ import {
   summarizeForRecall,
   WORK_PRIORITIES,
   WORK_STATUSES,
+  workFile,
   workPrefix,
   writeWorkItems,
   type ExternalRef,
@@ -634,6 +635,28 @@ export function workRelease(cwd: string, key: string, input: WorkReleaseInput, o
 /** How fresh a claim must already be for `workRenew` to leave it alone, so a frequent heartbeat is not a commit every time. */
 const RENEW_MIN_MS = 15 * 60_000
 
+/**
+ * Rewrite the tracker file in its current stored form. Reading already
+ * presents history compactly; this stores it that way without waiting for
+ * the project's next ticket write. No ticket or history entry changes, so it
+ * adds no history and no audit line.
+ */
+export function workCompact(cwd: string, opts: ResolveOptions = {}): { file: string; before: number; after: number } {
+  const ctx = resolveContext(cwd, opts)
+  const prefix = workPrefix(ctx.config)
+  const path = join(ctx.root, workFile(prefix))
+  if (!existsSync(path)) return { file: workFile(prefix), before: 0, after: 0 }
+  const before = readFileSync(path, 'utf8')
+  const rel = writeWorkItems(ctx.root, prefix, readWorkItems(ctx.root, prefix))
+  const after = readFileSync(path, 'utf8')
+  if (after !== before && ctx.mode === 'cache') {
+    git(ctx.root, 'add', rel)
+    git(ctx.root, '-c', 'user.name=lore', '-c', 'user.email=lore@localhost', 'commit', '--quiet', '-m', 'lore: work compact history (related PR evidence stored as changes)')
+    pushWithRebase(ctx.root)
+  }
+  return { file: rel, before: Buffer.byteLength(before), after: Buffer.byteLength(after) }
+}
+
 /** A holder's heartbeat: confirm every claim it holds in one write. Returns the tickets it holds. */
 export function workRenew(cwd: string, input: { holder?: string }, opts: WorkWriteOptions = {}): { held: string[]; renewed: string[] } {
   const res = decideAndPush(cwd, opts, (items, actor, at) => {
@@ -794,7 +817,7 @@ export function workShow(cwd: string, key: string, opts: ResolveOptions & { json
     console.log('history:')
     for (const h of item.history) {
       const what = Object.entries(h.change)
-        .map(([f, v]) => (f === 'created' ? 'created' : `${f}: ${Array.isArray(v) ? `${v[0] ?? '—'} → ${v[1]}` : String(v)}`))
+        .map(([f, v]) => (f === 'created' ? 'created' : f === 'related_prs' ? 'related PR evidence updated' : `${f}: ${Array.isArray(v) ? `${v[0] ?? '—'} → ${v[1]}` : String(v)}`))
         .join(', ')
       console.log(`  ${h.at}  ${what}  — ${h.reason}  [${h.via}: ${h.by}${h.confidence ? `, ${h.confidence} confidence` : ''}]`)
     }

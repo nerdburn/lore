@@ -205,6 +205,7 @@ function describeChange(field: string, value: unknown): string {
   if (field === 'status' && Array.isArray(value)) return `moved from ${fmt(value[0]).replaceAll('_', ' ')} to ${fmt(value[1]).replaceAll('_', ' ')}`
   if (field === 'project_link') return Array.isArray(value) && value[1] === null ? 'unlinked from GitHub project' : 'linked to GitHub project'
   if (field === 'project_write') return 'synced to GitHub project'
+  if (field === 'related_prs') return 'related PR evidence updated'
   return `${field.replaceAll('_', ' ')} ${Array.isArray(value) ? `${fmt(value[0])} → ${fmt(value[1])}` : fmt(value)}`
 }
 

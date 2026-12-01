@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import type { LoreConfig } from './config.js'
 import { readWorkTable, type WorkItem } from './connectors/github.js'
 import { jevNouls, JEV_MODEL, type Fetch, type NoulQuestion } from './jev.js'
-import { applyChange, describeDelivery, readWorkItems, workPrefix, writeWorkItems, type LoreWorkItem, type RelatedPullRequest } from './work.js'
+import { applyChange, describeDelivery, readWorkItems, relatedPrDelta, workPrefix, writeWorkItems, type LoreWorkItem, type RelatedPullRequest } from './work.js'
 import { writeDocs } from './streams.js'
 import { loadState } from './state.js'
 
@@ -170,7 +170,7 @@ export async function reconcileDelivery(root: string, config: LoreConfig, opts: 
     item.related_prs = after
     const sources = after.filter(p => !before.some(old => JSON.stringify(old) === JSON.stringify(p))).map(p => p.url)
     applyChange(item, {}, { at, by: 'lore-delivery', via: opts.apiKey ? 'fold' : 'sync', reason: 'Updated related pull request evidence', sources },
-      { related_prs: [before, after] })
+      { related_prs: relatedPrDelta(before, after) })
     // Persist evidence as a fresh event so the fold cannot miss a historical
     // match just because the original PR event was already consumed. Only a
     // newly linked PR's description is new to the fold: a link whose status

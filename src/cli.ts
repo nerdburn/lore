@@ -25,7 +25,7 @@ import { www } from './commands/www.js'
 import { sowAdd, sowList } from './commands/sow.js'
 import { workAdd, workMove, workSet, projectItemAdd, projectItemMove, projectSync } from './commands/project.js'
 import { docAdd, docAddFolder, docList } from './commands/doc.js'
-import { workLabel, workArchive, workUnarchive, workClaim, workRelease, workRenew, ClaimHeldError, DispatchDeferredError, workList, workPromote, workRank, workShow } from './commands/work.js'
+import { workLabel, workArchive, workUnarchive, workClaim, workRelease, workRenew, workCompact, ClaimHeldError, DispatchDeferredError, workList, workPromote, workRank, workShow } from './commands/work.js'
 import { resolveContext } from './context.js'
 import { statusView } from './status.js'
 import { printPush, workPush } from './commands/work-push.js'
@@ -102,7 +102,7 @@ if (existsSync(join(root, '.env'))) process.loadEnvFile(join(root, '.env'))
 program
   .name('lore')
   .description('Git-native project memory for agents. Everything derived, except what you explicitly remember.')
-  .version('0.5.7')
+  .version('0.5.8')
 
 program
   .command('init')
@@ -535,6 +535,13 @@ contextual(
     .option('--by <who>', 'who is restoring'),
 ).action(async (keys: string[], o) => {
   await workUnarchive(root, keys, { origin: o.origin, label: o.label }, { reason: o.reason, to: o.to }, o)
+})
+contextual(
+  work.command('compact').description('rewrite the tracker file in its current stored form (maintenance: no ticket or history entry changes)'),
+).action((o) => {
+  const r = workCompact(root, o)
+  const kb = (n: number) => `${(n / 1024).toFixed(0)} KB`
+  console.log(r.before === r.after ? `${r.file}: already compact (${kb(r.after)})` : `${r.file}: ${kb(r.before)} → ${kb(r.after)}`)
 })
 contextual(
   work.command('list').description('open items in rank order').option('--all', 'include done and archived').option('--label <label>', 'only items carrying this label').option('--json', 'machine-readable output'),
