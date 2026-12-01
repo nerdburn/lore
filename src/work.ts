@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { parse, stringify } from 'yaml'
 import type { LoreConfig } from './config.js'
@@ -63,7 +63,7 @@ export interface WorkHistoryEntry {
   /** OS user / --by; "lore-sync" for mirroring; "lore-extract" for the fold. */
   by: string
   via: WorkVia
-  /** What changed: `{created: true}` or `{field: [from, to]}` per field. */
+  /** What changed: `{created: true}` or `{field: [from, to]}` per field; `related_prs` holds a `RelatedPrDelta`. */
   change: Record<string, unknown>
   reason: string
   sources?: string[]
@@ -169,6 +169,51 @@ export interface RelatedPullRequest {
   evidence_hash?: string
 }
 
+/**
+ * What one delivery update did to a ticket's related PRs. History records
+ * the difference, never the lists: a ticket with thirty linked PRs is
+ * re-evaluated whenever one of them moves, and a before-and-after copy of
+ * every link on each of those entries grew one tracker file to 15 MB, 90% of
+ * it these copies (Marble, 2026-12-01), which every ticket write then had to
+ * parse and rewrite. The delta loses nothing: replaying a ticket's deltas in
+ * order rebuilds each list.
+ */
+export interface RelatedPrDelta {
+  added?: RelatedPullRequest[]
+  removed?: RelatedPullRequest[]
+  /** By PR URL: `{field: [from, to]}`, null where the field was absent. */
+  changed?: Record<string, Record<string, [unknown, unknown]>>
+}
+
+export function relatedPrDelta(before: RelatedPullRequest[] = [], after: RelatedPullRequest[] = []): RelatedPrDelta {
+  const was = new Map(before.map((p) => [p.url, p]))
+  const now = new Map(after.map((p) => [p.url, p]))
+  const added = after.filter((p) => !was.has(p.url))
+  const removed = before.filter((p) => !now.has(p.url))
+  const changed: Record<string, Record<string, [unknown, unknown]>> = {}
+  for (const link of after) {
+    const old = was.get(link.url) as unknown as Record<string, unknown> | undefined
+    if (!old) continue
+    const cur = link as unknown as Record<string, unknown>
+    const fields: Record<string, [unknown, unknown]> = {}
+    for (const f of new Set([...Object.keys(old), ...Object.keys(cur)])) {
+      if (JSON.stringify(old[f] ?? null) !== JSON.stringify(cur[f] ?? null)) fields[f] = [old[f] ?? null, cur[f] ?? null]
+    }
+    if (Object.keys(fields).length) changed[link.url] = fields
+  }
+  return { ...(added.length ? { added } : {}), ...(removed.length ? { removed } : {}), ...(Object.keys(changed).length ? { changed } : {}) }
+}
+
+/** Entries written before the delta form hold `[before, after]`; every reader sees the delta, and the next write stores it. */
+function compactLegacyDelivery(history: WorkHistoryEntry[]): void {
+  for (const h of history) {
+    const v = h.change?.related_prs
+    if (Array.isArray(v) && v.length === 2 && v.every((side) => side === null || Array.isArray(side))) {
+      h.change.related_prs = relatedPrDelta(v[0] ?? [], v[1] ?? [])
+    }
+  }
+}
+
 /** Recall's compact view: no history, just who last touched it and why. */
 export interface WorkItemSummary extends Omit<LoreWorkItem, 'history'> {
   last?: { at: string; by: string; via: WorkVia; reason: string }
@@ -206,9 +251,34 @@ export function readWorkItems(root: string, prefix: string): LoreWorkItem[] {
   return existsSync(path) ? parseWorkItems(readFileSync(path, 'utf8')) : []
 }
 
+/**
+ * Parsed tables by content. A long-lived process (the hosted MCP server, the
+ * board) reads the same table several times around every write — the caller
+ * decides on it, the write checks no ticket went missing, then validates what
+ * it is about to store — and YAML parsing is the whole cost of a ticket
+ * write. Keyed on the text itself, so a file changed by anyone is never
+ * served stale; callers get their own copy to mutate.
+ */
+const PARSED = new Map<string, LoreWorkItem[]>()
+const PARSED_MAX = 8
+
 /** A tracker table's text → items. Missing historical files use ''; invalid records must fail closed. */
 export function parseWorkItems(text: string): LoreWorkItem[] {
   if (text === '') return []
+  const digest = createHash('sha1').update(text).digest('hex')
+  const hit = PARSED.get(digest)
+  if (hit) {
+    PARSED.delete(digest)
+    PARSED.set(digest, hit)
+    return structuredClone(hit)
+  }
+  const items = parseWorkText(text)
+  PARSED.set(digest, items)
+  if (PARSED.size > PARSED_MAX) PARSED.delete(PARSED.keys().next().value!)
+  return structuredClone(items)
+}
+
+function parseWorkText(text: string): LoreWorkItem[] {
   let parsed: unknown
   try {
     parsed = parse(text.replace(/^(#.*\n)+/, ''))
@@ -239,6 +309,10 @@ export function parseWorkItems(text: string): LoreWorkItem[] {
         created: String(i.created ?? ''),
         updated: String(i.updated ?? ''),
       }
+    })
+    .map((i) => {
+      compactLegacyDelivery(i.history)
+      return i
     })
 }
 

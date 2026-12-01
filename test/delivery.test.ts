@@ -6,7 +6,7 @@ import { stringify } from 'yaml'
 import { loadConfig } from '../src/config.js'
 import { explicitPrReference, reconcileDelivery } from '../src/delivery.js'
 import { type Fetch } from '../src/jev.js'
-import { describeWorkForPrompt, mirrorExternal, readWorkItems, writeWorkItems, type LoreWorkItem } from '../src/work.js'
+import { describeWorkForPrompt, mirrorExternal, parseWorkItems, readWorkItems, relatedPrDelta, writeWorkItems, type LoreWorkItem, type RelatedPullRequest } from '../src/work.js'
 import { recallData } from '../src/recall.js'
 import { extract, streamFiles } from '../src/commands/extract.js'
 import { captureConsole, makeContextRepo } from './helpers.js'
@@ -275,4 +275,53 @@ test('delivery: a PR description enters the stream once, when the PR is first li
   assert.match(entries[1], /merged/)
   assert.doesNotMatch(entries[1], /Adds the reset endpoint/)
   assert.match(entries[1], /No newly linked PRs/)
+})
+
+test('delivery: history records what changed about the related PRs, not a copy of every link', async () => {
+  const { root, config } = fixture([ticket()], [pr(), pr(43, { body: 'More of ACM-1.' })])
+  await reconcileDelivery(root, config, { at: AT })
+  const created = rows(root)[0].history.at(-1)!.change.related_prs as { added: RelatedPullRequest[] }
+  assert.deepEqual(created.added.map(p => p.number), [42, 43])
+  writeFileSync(join(root, 'context/work/github/acme__web.yaml'), stringify([pr(42, { state: 'closed', merged: true, draft: false, updated_at: '2026-09-30T10:00:00Z', merged_at: '2026-09-30T10:00:00Z' }), pr(43, { body: 'More of ACM-1.' })]))
+  await reconcileDelivery(root, config, { at: '2026-10-02T12:00:00.000Z' })
+  const moved = rows(root)[0].history.at(-1)!.change.related_prs as { added?: unknown; changed: Record<string, Record<string, unknown[]>> }
+  assert.equal(moved.added, undefined)
+  assert.deepEqual(Object.keys(moved.changed), [pr().url], 'the untouched PR is not repeated')
+  assert.deepEqual(moved.changed[pr().url].status, ['draft', 'merged'])
+  assert.deepEqual(moved.changed[pr().url].merged_at, [null, '2026-09-30T10:00:00Z'])
+})
+
+test('delivery: entries stored as before-and-after lists read as the same change, and the next write stores it that way', () => {
+  const link = (number: number, status: RelatedPullRequest['status']): RelatedPullRequest => ({
+    url: pr(number).url, repo: 'acme/web', number, title: 'Password reset endpoint', status, updated_at: '2026-09-29T10:00:00Z', matched_by: 'reference', reason: 'References ACM-1.',
+  })
+  const before = [link(42, 'draft'), link(43, 'open')]
+  const after = [link(42, 'merged'), link(44, 'open')]
+  const legacy = ticket('ACM-1', { related_prs: after, history: [
+    { at: AT, by: 'lore-delivery', via: 'sync', change: { related_prs: [before, after] }, reason: 'Updated related pull request evidence' },
+    { at: AT, by: 'pat', via: 'cli', change: { status: ['todo', 'in_progress'] }, reason: 'started' },
+  ] })
+  const { root } = fixture([ticket()])
+  writeFileSync(join(root, 'context/work/lore/ACM.yaml'), stringify([legacy]))
+  const read = rows(root)[0]
+  assert.deepEqual(read.history[0].change.related_prs, relatedPrDelta(before, after))
+  assert.deepEqual(read.history[0].change.related_prs, {
+    added: [link(44, 'open')], removed: [link(43, 'open')], changed: { [pr(42).url]: { status: ['draft', 'merged'] } },
+  })
+  assert.deepEqual(read.history[1].change, { status: ['todo', 'in_progress'] }, 'other history is untouched')
+  assert.deepEqual(read.related_prs, after, 'the current links are untouched')
+  writeWorkItems(root, 'ACM', [read])
+  const stored = readFileSync(join(root, 'context/work/lore/ACM.yaml'), 'utf8')
+  assert.ok(stored.includes('removed:') && !stored.includes('- - url:'), 'the stored form is the delta')
+  assert.deepEqual(rows(root), [read])
+})
+
+test('work: a table read twice gives independent copies', () => {
+  const text = stringify([ticket()])
+  const first = parseWorkItems(text)
+  first[0].title = 'changed by one caller'
+  first[0].history.push({ at: AT, by: 'pat', via: 'cli', change: {}, reason: 'x' })
+  const second = parseWorkItems(text)
+  assert.equal(second[0].title, ticket().title)
+  assert.equal(second[0].history.length, 0)
 })
