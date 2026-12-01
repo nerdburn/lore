@@ -252,85 +252,167 @@ export function readWorkItems(root: string, prefix: string): LoreWorkItem[] {
 }
 
 /**
- * Parsed tables by content. A long-lived process (the hosted MCP server, the
- * board) reads the same table several times around every write — the caller
- * decides on it, the write checks no ticket went missing, then validates what
- * it is about to store — and YAML parsing is the whole cost of a ticket
- * write. Keyed on the text itself, so a file changed by anyone is never
- * served stale; callers get their own copy to mutate.
+ * A ticket write costs what it takes to parse and re-serialize the table, and
+ * YAML is slow at both (about half a second per megabyte on the host), so a
+ * 4 MB table made every write a two-second pause for the whole server. The
+ * file stays one table, but it is read and written a ticket at a time: the
+ * text is cut at each top-level entry, each entry is parsed once and
+ * remembered by its content, and a write re-serializes only the tickets the
+ * caller changed, reusing the stored text of the rest. Keyed on content, so
+ * a file changed by anyone is never served stale.
  */
-const PARSED = new Map<string, LoreWorkItem[]>()
-const PARSED_MAX = 8
+interface ParsedTicket {
+  item: LoreWorkItem
+  /** The item as parsed, to tell whether a caller's copy still matches it. */
+  json: string
+  /** The entry's text in the file; absent when the table could not be cut into entries. */
+  chunk?: string
+  /** Whether `chunk` is exactly what serializing `item` gives. Decided on first write. */
+  canonical?: boolean
+}
+const TICKETS = new Map<string, ParsedTicket>()
+const TICKETS_MAX_BYTES = 32 * 1024 * 1024
+let ticketBytes = 0
+/** Where each ticket handed to a caller came from. */
+const SOURCE = new WeakMap<LoreWorkItem, ParsedTicket>()
+/** Written in full: an alias would tie one ticket's text to another's. */
+const YAML_OUT = { aliasDuplicateObjects: false } as const
 
-/** A tracker table's text → items. Missing historical files use ''; invalid records must fail closed. */
-export function parseWorkItems(text: string): LoreWorkItem[] {
-  if (text === '') return []
-  const digest = createHash('sha1').update(text).digest('hex')
-  const hit = PARSED.get(digest)
-  if (hit) {
-    PARSED.delete(digest)
-    PARSED.set(digest, hit)
-    return structuredClone(hit)
+/** The text of each top-level entry, or undefined when the table is not laid out one entry after another. */
+function splitTable(body: string): string[] | undefined {
+  if (body.trim() === '[]') return []
+  if (!body.startsWith('- ')) return undefined
+  const chunks: string[] = []
+  let start = 0
+  for (let line = body.indexOf('\n') + 1; line > 0 && line < body.length; line = body.indexOf('\n', line) + 1) {
+    const c = body[line]
+    if (c === '-' && body[line + 1] === ' ') {
+      chunks.push(body.slice(start, line))
+      start = line
+    } else if (c !== ' ' && c !== '\n') return undefined
   }
-  const items = parseWorkText(text)
-  PARSED.set(digest, items)
-  if (PARSED.size > PARSED_MAX) PARSED.delete(PARSED.keys().next().value!)
-  return structuredClone(items)
+  chunks.push(body.slice(start))
+  return chunks
 }
 
-function parseWorkText(text: string): LoreWorkItem[] {
+function validTicket(item: unknown): item is Partial<LoreWorkItem> & { key: string; title: string } {
+  const i = item as { key?: unknown; title?: unknown } | null
+  return typeof i?.key === 'string' && typeof i.title === 'string'
+}
+
+function normalizeTicket(i: Partial<LoreWorkItem> & { key: string; title: string }): LoreWorkItem {
+  const status = (WORK_STATUSES as string[]).includes(String(i.status)) ? (i.status as WorkStatus) : 'todo'
+  const item = {
+    ...i,
+    key: i.key,
+    title: i.title,
+    status,
+    state: stateFor(status),
+    labels: Array.isArray(i.labels) ? i.labels.map(String) : [],
+    sources: Array.isArray(i.sources) ? i.sources.map(String) : [],
+    history: Array.isArray(i.history) ? (i.history as WorkHistoryEntry[]) : [],
+    created: String(i.created ?? ''),
+    updated: String(i.updated ?? ''),
+  }
+  compactLegacyDelivery(item.history)
+  return item
+}
+
+/** Shared, never handed out: callers get copies from `parseWorkItems`. */
+function parseTickets(text: string): ParsedTicket[] {
+  if (text === '') return []
+  const body = text.replace(/^(#.*\n)+/, '')
+  const chunks = splitTable(body)
+  const entries: ParsedTicket[] = []
+  if (chunks) {
+    for (const chunk of chunks) {
+      const digest = createHash('sha1').update(chunk).digest('hex')
+      let entry = TICKETS.get(digest)
+      if (entry) {
+        TICKETS.delete(digest)
+        TICKETS.set(digest, entry)
+      } else {
+        let parsed: unknown
+        try {
+          parsed = parse(chunk)
+        } catch {
+          parsed = undefined
+        }
+        // Anything unexpected is judged on the whole table below, which says what is wrong.
+        if (!Array.isArray(parsed) || parsed.length !== 1 || !validTicket(parsed[0])) return parseWholeTable(body)
+        const item = normalizeTicket(parsed[0])
+        entry = { item, json: JSON.stringify(item), chunk }
+        TICKETS.set(digest, entry)
+        ticketBytes += chunk.length
+        while (ticketBytes > TICKETS_MAX_BYTES) {
+          const oldest = TICKETS.keys().next().value!
+          ticketBytes -= TICKETS.get(oldest)!.chunk!.length
+          TICKETS.delete(oldest)
+        }
+      }
+      entries.push(entry)
+    }
+  } else entries.push(...parseWholeTable(body))
+  const keys = new Set<string>()
+  for (const { item } of entries) {
+    if (keys.has(item.key)) throw new Error(`Invalid work tracker: duplicate key ${item.key}`)
+    keys.add(item.key)
+  }
+  return entries
+}
+
+function parseWholeTable(body: string): ParsedTicket[] {
   let parsed: unknown
   try {
-    parsed = parse(text.replace(/^(#.*\n)+/, ''))
+    parsed = parse(body)
   } catch (cause) {
     throw new Error('Invalid work tracker YAML; refusing to discard ticket records', { cause })
   }
   if (!Array.isArray(parsed)) throw new Error('Invalid work tracker: expected a list of tickets')
   const keys = new Set<string>()
   for (const item of parsed) {
-    if (typeof item?.key !== 'string' || typeof item.title !== 'string') {
-      throw new Error('Invalid work tracker: every ticket must have a key and title')
-    }
+    if (!validTicket(item)) throw new Error('Invalid work tracker: every ticket must have a key and title')
     if (keys.has(item.key)) throw new Error(`Invalid work tracker: duplicate key ${item.key}`)
     keys.add(item.key)
   }
-  return (parsed as Partial<LoreWorkItem>[])
-    .map((i) => {
-      const status = (WORK_STATUSES as string[]).includes(String(i.status)) ? (i.status as WorkStatus) : 'todo'
-      return {
-        ...i,
-        key: i.key!,
-        title: i.title!,
-        status,
-        state: stateFor(status),
-        labels: Array.isArray(i.labels) ? i.labels.map(String) : [],
-        sources: Array.isArray(i.sources) ? i.sources.map(String) : [],
-        history: Array.isArray(i.history) ? (i.history as WorkHistoryEntry[]) : [],
-        created: String(i.created ?? ''),
-        updated: String(i.updated ?? ''),
-      }
-    })
-    .map((i) => {
-      compactLegacyDelivery(i.history)
-      return i
-    })
+  return parsed.map((raw) => {
+    const item = normalizeTicket(raw)
+    return { item, json: JSON.stringify(item) }
+  })
+}
+
+/** A tracker table's text → items. Missing historical files use ''; invalid records must fail closed. */
+export function parseWorkItems(text: string): LoreWorkItem[] {
+  return parseTickets(text).map((entry) => {
+    const item = structuredClone(entry.item)
+    if (entry.chunk !== undefined) SOURCE.set(item, entry)
+    return item
+  })
 }
 
 export function writeWorkItems(root: string, prefix: string, items: LoreWorkItem[]): string {
   const rel = workFile(prefix)
+  const path = join(root, rel)
   const keys = new Set(items.map(i => i.key))
-  const missing = readWorkItems(root, prefix).filter(i => !keys.has(i.key))
+  const missing = (existsSync(path) ? parseTickets(readFileSync(path, 'utf8')) : []).filter(e => !keys.has(e.item.key))
   if (missing.length) throw new Error(`Refusing to remove ${missing.length} ticket records from ${rel}; archive tickets instead`)
   if (keys.size !== items.length) throw new Error(`Refusing duplicate ticket keys in ${rel}`)
   mkdirSync(join(root, WORK_DIR), { recursive: true })
   for (const i of items) i.state = stateFor(i.status)
+  const chunks = items.map((item) => {
+    const source = SOURCE.get(item)
+    if (source && JSON.stringify(item) === source.json) {
+      source.canonical ??= stringify([source.item], YAML_OUT) === source.chunk
+      if (source.canonical) return source.chunk!
+    }
+    return stringify([item], YAML_OUT)
+  })
   const text = `# Lore work tracker (${prefix}) — the tracker of record. Written by \`lore work\`, by \`lore sync\` (mirroring Jira/GitHub) and by the fold.\n` +
       `# Never hand-edit: every change goes through a command so it lands in the item's history. File order is rank.\n` +
-      stringify(items)
+      (chunks.length ? chunks.join('') : stringify([]))
   // Validate before replacing anything; readers must see the old complete
   // table or the new complete table, never an in-progress/truncated write.
-  parseWorkItems(text)
-  const path = join(root, rel)
+  parseTickets(text)
   const temp = `${path}.${randomUUID()}.tmp`
   try {
     writeFileSync(temp, text)

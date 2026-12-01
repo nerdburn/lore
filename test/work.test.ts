@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
-import { readFileSync, writeFileSync } from 'node:fs'
-import { userInfo } from 'node:os'
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir, userInfo } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { stringify as yamlStringify } from 'yaml'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { readAudit } from '../src/audit.js'
@@ -608,6 +609,57 @@ test('work label mcp: lore_work_label labels a batch via mcp; lore_recall { labe
   await Promise.all([client.close(), server.close()])
 })
 
+test('work batch mcp: several ticket writes in one call, each recorded as its own change; it stops at the first failure', async () => {
+  const root = makeContextRepo()
+  await captureConsole(() => workAdd(root, { title: 'Existing ticket' }, opts(root)))
+  const ctx = resolveContext(root, { context: root })
+  let queued = 0
+  const server = createServer(ctx, { cwd: root, opts: { context: root } }, { serialize: async (fn) => { queued++; return fn() } })
+  const [clientT, serverT] = InMemoryTransport.createLinkedPair()
+  await server.connect(serverT)
+  const client = new Client({ name: 'test', version: '0' })
+  await client.connect(clientT)
+  const call = async (name: string, args: Record<string, unknown>) => {
+    const res = await client.callTool({ name, arguments: args })
+    return { isError: res.isError === true, text: (res.content as { text: string }[])[0]?.text ?? '' }
+  }
+  const done = await call('lore_work_batch', { operations: [
+    { tool: 'lore_work_add', input: { title: 'Search alerts', reason: 'asked to track the media plan' } },
+    { tool: 'lore_work_add', input: { title: 'Discard log', priority: 'P1', reason: 'asked to track the media plan' } },
+    { tool: 'lore_work_claim', input: { key: 'ACM-1', holder: 'pat', ref: 'run-1' } },
+    { tool: 'lore_work_set', input: { key: 'ACM-1', assignee: 'pat', reason: 'pat is building it' } },
+  ] })
+  assert.equal(done.isError, false, done.text)
+  assert.deepEqual(done.text.split('\n').map(l => l.replace(/:.*/, '')), ['1. lore_work_add', '2. lore_work_add', '3. lore_work_claim', '4. lore_work_set'])
+  assert.match(done.text, /added ACM-2: Search alerts[\s\S]*added ACM-3: Discard log[\s\S]*claimed ACM-1[\s\S]*updated ACM-1/)
+  assert.equal(queued, 1, 'the batch takes the write queue once, not once per operation')
+  const items = readWorkItems(root, 'ACM')
+  assert.deepEqual(items.map(i => [i.key, i.title, i.priority]), [['ACM-1', 'Existing ticket', undefined], ['ACM-2', 'Search alerts', undefined], ['ACM-3', 'Discard log', 'P1']])
+  assert.equal(items[0].claim?.holder, 'pat')
+  assert.equal(items[0].assignee, 'pat')
+  assert.ok(items.every(i => i.history.every(h => h.reason)), 'every change keeps its own reason')
+  assert.deepEqual(items[1].history.map(h => h.via), ['mcp'])
+
+  const partial = await call('lore_work_batch', { operations: [
+    { tool: 'lore_work_move', input: { key: 'ACM-2', status: 'in_progress', reason: 'started' } },
+    { tool: 'lore_work_move', input: { key: 'ACM-9', status: 'done', reason: 'no such ticket' } },
+    { tool: 'lore_work_move', input: { key: 'ACM-3', status: 'done', reason: 'must not run' } },
+  ] })
+  assert.match(partial.text, /^1\. lore_work_move: moved ACM-2 → in_progress[^\n]*\n2\. lore_work_move: FAILED — work: no item ACM-9\nStopped here: 1 of 3 ran before this one, 1 after it did not run\./)
+  assert.deepEqual(readWorkItems(root, 'ACM').map(i => i.status), ['todo', 'in_progress', 'todo'])
+
+  const held = await call('lore_work_batch', { operations: [
+    { tool: 'lore_work_claim', input: { key: 'ACM-1', holder: 'sam', ref: 'run-2' } },
+    { tool: 'lore_work_move', input: { key: 'ACM-3', status: 'done', reason: 'must not run' } },
+  ] })
+  assert.match(held.text, /^1\. lore_work_claim: REFUSED — [^\n]*\nStopped here: 0 of 2 ran/)
+  const bad = await call('lore_work_batch', { operations: [{ tool: 'lore_work_move', input: { key: 'ACM-3', status: 'done' } }] })
+  assert.match(bad.text, /^1\. lore_work_move: FAILED — reason: /, 'an operation is checked against its own tool\'s arguments')
+  assert.equal((await call('lore_work_batch', { operations: [{ tool: 'lore_work_push', input: {} }] })).isError, true, 'only ticket tools can be batched')
+  assert.equal(readWorkItems(root, 'ACM')[2].status, 'todo')
+  await Promise.all([client.close(), server.close()])
+})
+
 test('work mirror: project labels added in lore survive every sync; the tracker still owns its own labels', async () => {
   const root = makeContextRepo({ 'context/work/github/acme__web.yaml': GITHUB_TABLE })
   mirrorExternal(root, MIRROR_CONFIG, AT)
@@ -738,4 +790,60 @@ test('infer a request link only from a unique originating message or external is
   assert.equal(requestTickets(requests, work).has('r1'), false)
   work[1].linked_requests = ['r1']
   assert.equal(requestTickets(requests, work).get('r1'), 'A-2')
+})
+
+// ---- one ticket at a time ----
+
+const plainTicket = (key: string, extra: Record<string, unknown> = {}) => ({
+  key, title: `Ticket ${key}`, description: 'First line.\n\n- a bullet at the start of a line\n- another: with a colon\n', status: 'todo', state: 'open',
+  labels: ['a label'], sources: ['https://example.com/1'], created: '2026-08-01', updated: '2026-08-01',
+  history: [{ at: '2026-08-01T00:00:00.000Z', by: 'pat', via: 'cli', change: { created: true }, reason: 'because:\n- reasons' }], ...extra,
+})
+
+test('work: a write re-serializes only the tickets that changed and leaves the rest of the file byte for byte', () => {
+  const root = mkdtempSync(join(tmpdir(), 'lore-work-inc-'))
+  const file = join(root, 'context/work/lore/ACM.yaml')
+  writeWorkItems(root, 'ACM', Array.from({ length: 5 }, (_, n) => plainTicket(`ACM-${n + 1}`)) as never)
+  const before = readFileSync(file, 'utf8')
+  const items = readWorkItems(root, 'ACM')
+  assert.equal(before, before.split('\n').slice(0, 2).join('\n') + '\n' + yamlStringify(items, { aliasDuplicateObjects: false }), 'the file is exactly the table serialized whole')
+  items[2].title = 'Changed'
+  writeWorkItems(root, 'ACM', items)
+  const after = readFileSync(file, 'utf8')
+  const cut = (text: string) => text.split(/^(?=- )/m)
+  assert.deepEqual(cut(after).filter((_, n) => n !== 3), cut(before).filter((_, n) => n !== 3))
+  assert.match(cut(after)[3], /title: Changed/)
+  assert.deepEqual(readWorkItems(root, 'ACM').map(i => i.title), ['Ticket ACM-1', 'Ticket ACM-2', 'Changed', 'Ticket ACM-4', 'Ticket ACM-5'])
+  // Rank is file order: moving a ticket moves its text, unchanged.
+  const moved = readWorkItems(root, 'ACM')
+  moved.unshift(moved.pop()!)
+  writeWorkItems(root, 'ACM', moved)
+  assert.deepEqual(cut(readFileSync(file, 'utf8')).slice(1), [cut(after)[5], ...cut(after).slice(1, 5)])
+})
+
+test('work: a table in any other valid layout still reads, and is stored entry by entry on the next write', () => {
+  const root = mkdtempSync(join(tmpdir(), 'lore-work-inc-'))
+  mkdirSync(join(root, 'context/work/lore'), { recursive: true })
+  const file = join(root, 'context/work/lore/ACM.yaml')
+  const shared = ['https://example.com/shared']
+  const rows = [plainTicket('ACM-1', { sources: shared }), plainTicket('ACM-2', { sources: shared })]
+  for (const text of [JSON.stringify(rows), yamlStringify(rows), `# header\n${yamlStringify(rows).replace('- key: ACM-2', '# a note someone left\n- key: ACM-2')}`]) {
+    writeFileSync(file, text)
+    const read = readWorkItems(root, 'ACM')
+    assert.deepEqual(read.map(i => [i.key, i.sources]), [['ACM-1', shared], ['ACM-2', shared]])
+    writeWorkItems(root, 'ACM', read)
+    assert.ok(!/[&*]a1/.test(readFileSync(file, 'utf8')), 'one ticket never refers to another ticket\'s text')
+    assert.deepEqual(readWorkItems(root, 'ACM'), read)
+  }
+  const empty = mkdtempSync(join(tmpdir(), 'lore-work-inc-'))
+  writeWorkItems(empty, 'ACM', [])
+  assert.deepEqual(readWorkItems(empty, 'ACM'), [])
+})
+
+test('work: an invalid entry anywhere fails the whole table, not just that entry', () => {
+  const good = yamlStringify([plainTicket('ACM-1')])
+  assert.throws(() => parseWorkItems(good + '- title: no key\n'), /every ticket must have a key and title/)
+  assert.throws(() => parseWorkItems(good + good), /duplicate key ACM-1/)
+  assert.throws(() => parseWorkItems(good + '- key: ACM-2\n  title: "unterminated\n'), /Invalid work tracker YAML/)
+  assert.throws(() => parseWorkItems('key: ACM-1\ntitle: a map, not a list\n'), /expected a list of tickets/)
 })
