@@ -1,3 +1,4 @@
+import { releaseCheckout } from '../checkout-lock.js'
 import { readRegistry, resolveContext, type ResolveOptions } from '../context.js'
 import { buildLoad } from '../load/build.js'
 import { queryLoad, type LoadQuery } from '../load/query.js'
@@ -32,6 +33,8 @@ export function portfolioEntries(cwd: string, opts: Pick<ResolveOptions, 'pull'>
       return { project, snapshot, freshness: loadFreshness(ctx.root, snapshot) }
     } catch (err) {
       return { project, error: err instanceof Error ? err.message : String(err) }
+    } finally {
+      releaseCheckout()
     }
   })
 }
