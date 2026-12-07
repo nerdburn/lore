@@ -19,6 +19,8 @@ lore --version
 
 `npm ci` builds the CLI and the web UI. Keep the tarball if you plan to install the same build on a server.
 
+Short-lived CLI commands that use the same checkout wait for each other, from the initial clone or pull through the final push. Other checkouts can run concurrently. Lock files stay under `~/.lore/checkout-locks` (or `$LORE_HOME/checkout-locks`). The OS releases the lock when the command exits.
+
 ## Choose where project memory lives
 
 **For one person, start locally.** Create a directory for your private context repos, such as `mkdir -p "$HOME/lore-data/repos"`. Set `remote` in `~/.lore/config.json` to that directory’s **absolute path**. Create `~/.lore` and the config file if needed. For example, on a Mac the setting might be `{ "remote": "/Users/alex/lore-data/repos" }`. You run sync locally and your MCP client starts Lore over stdio.

@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { createInterface } from 'node:readline/promises'
+import { holdCheckout } from '../checkout-lock.js'
 import { CONFIG_FILE } from '../config.js'
 import { cachePath, git, gitCommit, type GlobalConfig, readGlobalConfig, remoteUrl, writeGlobalConfig } from '../context.js'
 import { scaffold, type ScaffoldConfig } from './init.js'
@@ -174,6 +175,7 @@ export async function setup(cwd: string, repoArg: string | undefined, flags: Set
 
     const root = cachePath(ref)
     mkdirSync(dirname(root), { recursive: true })
+    holdCheckout(root)
     if (mode === 'remote') {
       createBareRemote(global.remote!, name)
       execFileSync('git', ['clone', '--quiet', remoteUrl(ref), root], { stdio: ['ignore', 'ignore', 'pipe'] })
