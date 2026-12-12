@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
+import { holdCheckout } from './checkout-lock.js'
 import { CONFIG_FILE, configSchema, type LoreConfig } from './config.js'
 
 /**
@@ -145,14 +146,16 @@ function findLoreJson(from: string): string | null {
 }
 
 function fromLocalDir(root: string): ResolvedContext {
+  holdCheckout(root)
   const config = loadFullConfig(root)
   return { root, config, mode: 'local' }
 }
 
 function fromCache(repo: string, opts: ResolveOptions): ResolvedContext {
   const root = cachePath(repo)
+  mkdirSync(dirname(root), { recursive: true })
+  holdCheckout(root)
   if (!existsSync(join(root, '.git'))) {
-    mkdirSync(dirname(root), { recursive: true })
     clone(repo, root)
   } else if (opts.pull !== false) {
     try {

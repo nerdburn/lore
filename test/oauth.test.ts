@@ -251,7 +251,7 @@ test('portfolio OAuth consent and query follow board membership, and the portfol
     redirect_uri: approval.redirect, code_verifier: approval.verifier })
   const client = await connect('-/portfolio', t.body.access_token)
   try {
-    assert.deepEqual((await client.listTools()).tools.map(t => t.name), ['lore_portfolio_work'])
+    assert.deepEqual((await client.listTools()).tools.map(t => t.name), ['lore_portfolio_work', 'lore_portfolio_done'])
     const r = await client.callTool({ name: 'lore_portfolio_work', arguments: {} })
     assert.ok(!r.isError, JSON.stringify(r))
     assert.deepEqual(JSON.parse((r.content as any)[0].text).projects.map((p: any) => p.context), ['lore-acme'])
