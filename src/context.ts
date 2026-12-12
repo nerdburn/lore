@@ -2,7 +2,6 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
-import { withCacheLock } from './cache-lock.js'
 import { CONFIG_FILE, configSchema, type LoreConfig } from './config.js'
 
 /**
@@ -157,7 +156,7 @@ function fromCache(repo: string, opts: ResolveOptions): ResolvedContext {
     clone(repo, root)
   } else if (opts.pull !== false) {
     try {
-      pullCache(root)
+      git(root, 'pull', '--ff-only', '--quiet')
     } catch {
       console.error(`warning: could not pull ${repo} — using cached copy`)
     }
@@ -196,11 +195,6 @@ function clone(repo: string, dest: string): void {
       stdio: ['ignore', 'ignore', 'pipe'],
     })
   }
-}
-
-/** Fast-forward a working copy, waiting for any other lore command writing to it. */
-export function pullCache(root: string): void {
-  withCacheLock(root, () => git(root, 'pull', '--ff-only', '--quiet'))
 }
 
 export function git(root: string, ...args: string[]): string {

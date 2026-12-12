@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { isAbsolute } from 'node:path'
-import { readGlobalConfig, resolveContext, type ResolvedContext, type ResolveOptions, pullCache } from '../context.js'
+import { git, readGlobalConfig, resolveContext, type ResolvedContext, type ResolveOptions } from '../context.js'
 import { recallData, type Recalled } from '../recall.js'
 import { describeDegraded } from '../health.js'
 
@@ -125,7 +125,7 @@ export async function refresh(
         host = 'ran'
         ;({ outcome, note } = unitOutcome(await run(cmd.start, HOST_TIMEOUT_MS)))
       }
-      if (outcome && ctx.mode === 'cache') pullCache(ctx.root)
+      if (outcome && ctx.mode === 'cache') git(ctx.root, 'pull', '--ff-only', '--quiet')
     }
   }
   const after = freshness(ctx)

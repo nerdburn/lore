@@ -3,7 +3,7 @@ import { join, normalize } from 'node:path'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod'
-import { NoContextError, readRegistry, resolveContext, type ResolvedContext, type ResolveOptions, pullCache } from '../context.js'
+import { git, NoContextError, readRegistry, resolveContext, type ResolvedContext, type ResolveOptions } from '../context.js'
 import { recallData, roadmapAnswer } from '../recall.js'
 import { readRoadmap } from '../roadmap.js'
 import { liveCoverageCache } from '../request-coverage.js'
@@ -194,7 +194,7 @@ export function createServer(ctx: ResolvedContext, rememberOpts: { cwd: string; 
     if (ctx.mode !== 'cache' || Date.now() - lastPull < PULL_INTERVAL_MS) return
     lastPull = Date.now()
     try {
-      pullCache(ctx.root)
+      git(ctx.root, 'pull', '--ff-only', '--quiet')
     } catch {
       /* offline — serve the cached copy */
     }

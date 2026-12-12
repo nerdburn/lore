@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { CONFIG_FILE, configSchema } from '../config.js'
-import { cachePath, git, gitCommit, githubRepoFromRemote, resolveContext, type ResolveOptions, unregisterProject, pullCache } from '../context.js'
+import { cachePath, git, gitCommit, githubRepoFromRemote, resolveContext, type ResolveOptions, unregisterProject } from '../context.js'
 
 export interface ArchiveOptions extends ResolveOptions {
   /** Reopen an archived client instead. */
@@ -52,7 +52,7 @@ export function archive(cwd: string, opts: ArchiveOptions, deps: ArchiveDeps = d
   if (opts.restore && repo) {
     deps.gh(['repo', 'unarchive', repo, '--yes'])
     console.log(`✓ unarchived github.com/${repo}`)
-    pullCache(root)
+    git(root, 'pull', '--ff-only', '--quiet')
   }
 
   const raw = JSON.parse(readFileSync(join(root, CONFIG_FILE), 'utf8')) as Record<string, unknown>

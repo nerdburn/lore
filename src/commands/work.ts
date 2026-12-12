@@ -2,7 +2,6 @@ import { existsSync, readFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { AUDIT_FILE, appendAudit } from '../audit.js'
-import { lockCache, withCacheLock } from '../cache-lock.js'
 import { git, resolveContext, type ResolvedContext, type ResolveOptions } from '../context.js'
 import { pushWithRebase } from '../push.js'
 import { authorizeWrite } from '../write.js'
@@ -98,9 +97,6 @@ function mutate(
   const actor = authorizeWrite(ctx, opts, 'work item change')
   const at = opts.at ?? new Date().toISOString()
   const prefix = workPrefix(ctx.config)
-  // Read, write, commit and push as one step: another lore command on this machine waits.
-  const unlock = lockCache(ctx.root)
-  try {
   const items = readWorkItems(ctx.root, prefix)
   const existingHistory = new Set(items.flatMap(i => i.history))
   const { item, message, source } = fn(items, prefix, actor, at)
@@ -116,9 +112,6 @@ function mutate(
   commitWork(ctx, rel, `lore: work ${message}`)
   if (via === 'cli') console.log(`${message}${ctx.repo ? ` → ${ctx.repo}` : ''}`)
   return item
-  } finally {
-    unlock()
-  }
 }
 
 /**
@@ -129,16 +122,14 @@ function mutate(
  */
 export function commitWork(ctx: ResolvedContext, rel: string | string[], message: string): void {
   if (ctx.mode !== 'cache') return
-  withCacheLock(ctx.root, () => {
-    git(ctx.root, 'add', ...(Array.isArray(rel) ? rel : [rel]), AUDIT_FILE)
-    git(ctx.root, '-c', 'user.name=lore', '-c', 'user.email=lore@localhost', 'commit', '--quiet', '-m', message)
-    try {
-      pushWithRebase(ctx.root)
-    } catch (err) {
-      const why = err instanceof Error ? err.message.split('\n')[0] : String(err)
-      throw new Error(`wrote ${rel} and committed to the cache, but push to ${ctx.repo} failed (${why}) — check access, then run \`git -C ${ctx.root} push\``)
-    }
-  })
+  git(ctx.root, 'add', ...(Array.isArray(rel) ? rel : [rel]), AUDIT_FILE)
+  git(ctx.root, '-c', 'user.name=lore', '-c', 'user.email=lore@localhost', 'commit', '--quiet', '-m', message)
+  try {
+    pushWithRebase(ctx.root)
+  } catch (err) {
+    const why = err instanceof Error ? err.message.split('\n')[0] : String(err)
+    throw new Error(`wrote ${rel} and committed to the cache, but push to ${ctx.repo} failed (${why}) — check access, then run \`git -C ${ctx.root} push\``)
+  }
 }
 
 /**
@@ -157,17 +148,12 @@ export async function mutateBatch(
   const actor = authorizeWrite(ctx, opts, noun)
   const at = opts.at ?? new Date().toISOString()
   const prefix = workPrefix(ctx.config)
-  const unlock = lockCache(ctx.root)
-  try {
-    const items = readWorkItems(ctx.root, prefix)
-    const { touched, message } = await fn(items, prefix, actor, at, ctx)
-    if (touched.length === 0) return
-    const rel = writeWorkItems(ctx.root, prefix, items)
-    for (const t of touched) appendAudit(ctx.root, { at, action: 'work', actor, via, id: t.key, ...(t.source ? { source: t.source } : {}) })
-    commitWork(ctx, rel, `lore: work ${message}`)
-  } finally {
-    unlock()
-  }
+  const items = readWorkItems(ctx.root, prefix)
+  const { touched, message } = await fn(items, prefix, actor, at, ctx)
+  if (touched.length === 0) return
+  const rel = writeWorkItems(ctx.root, prefix, items)
+  for (const t of touched) appendAudit(ctx.root, { at, action: 'work', actor, via, id: t.key, ...(t.source ? { source: t.source } : {}) })
+  commitWork(ctx, rel, `lore: work ${message}`)
 }
 
 function requireStatus(s: string | undefined): WorkStatus | undefined {
@@ -664,11 +650,9 @@ export function workCompact(cwd: string, opts: ResolveOptions = {}): { file: str
   const rel = writeWorkItems(ctx.root, prefix, readWorkItems(ctx.root, prefix))
   const after = readFileSync(path, 'utf8')
   if (after !== before && ctx.mode === 'cache') {
-    withCacheLock(ctx.root, () => {
-      git(ctx.root, 'add', rel)
-      git(ctx.root, '-c', 'user.name=lore', '-c', 'user.email=lore@localhost', 'commit', '--quiet', '-m', 'lore: work compact history (related PR evidence stored as changes)')
-      pushWithRebase(ctx.root)
-    })
+    git(ctx.root, 'add', rel)
+    git(ctx.root, '-c', 'user.name=lore', '-c', 'user.email=lore@localhost', 'commit', '--quiet', '-m', 'lore: work compact history (related PR evidence stored as changes)')
+    pushWithRebase(ctx.root)
   }
   return { file: rel, before: Buffer.byteLength(before), after: Buffer.byteLength(after) }
 }
