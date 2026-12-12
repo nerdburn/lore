@@ -1,6 +1,6 @@
 {
   "name": "@nerdburn/lore",
-  "version": "0.5.11",
+  "version": "0.5.12",
   "description": "Git-native project memory for agents. Everything derived from sources of truth, except what you explicitly ask it to remember.",
   "type": "module",
   "bin": {
@@ -34,6 +34,7 @@
     "@modelcontextprotocol/sdk": "^1.29.0",
     "@modelcontextprotocol/server": "^2.4.0",
     "commander": "^13.1.0",
+    "fs-native-extensions": "1.6.0",
     "pdfjs-dist": "^6.3.289",
     "yaml": "^2.7.0",
     "zod": "^3.24.0",

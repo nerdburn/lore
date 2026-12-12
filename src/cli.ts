@@ -26,7 +26,8 @@ import { sowAdd, sowList } from './commands/sow.js'
 import { workAdd, workMove, workSet, projectItemAdd, projectItemMove, projectSync } from './commands/project.js'
 import { docAdd, docAddFolder, docList } from './commands/doc.js'
 import { workLabel, workArchive, workUnarchive, workClaim, workRelease, workRenew, workCompact, ClaimHeldError, DispatchDeferredError, workList, workPromote, workRank, workShow } from './commands/work.js'
-import { resolveContext } from './context.js'
+import { enableCheckoutLocking, holdCheckout, releaseCheckout } from './checkout-lock.js'
+import { loreHome, resolveContext } from './context.js'
 import { statusView } from './status.js'
 import { printPush, workPush } from './commands/work-push.js'
 import { sourceAdd, sourceList } from './commands/source.js'
@@ -102,7 +103,13 @@ if (existsSync(join(root, '.env'))) process.loadEnvFile(join(root, '.env'))
 program
   .name('lore')
   .description('Git-native project memory for agents. Everything derived, except what you explicitly remember.')
-  .version('0.5.10')
+  .version('0.5.12')
+  .hook('preAction', (_program, command) => {
+    // Servers and the host scheduler manage their own request/run lifetimes.
+    if (['mcp', 'www', 'run-all'].includes(command.name())) return
+    enableCheckoutLocking(loreHome())
+    if (['sync', 'extract', 'init'].includes(command.name()) && command.parent === program) holdCheckout(root)
+  })
 
 program
   .command('init')
@@ -635,7 +642,7 @@ contextual(
     .option('--portfolio', 'also serve lore_load_all: activity counts across every project in ~/.lore/registry.json — every client\'s counts, visible to this agent'),
 ).action((opts) => mcp(root, opts))
 
-program.parseAsync().catch((err) => {
+program.parseAsync().finally(releaseCheckout).catch((err) => {
   console.error(err instanceof Error ? err.message : err)
   process.exit(1)
 })
