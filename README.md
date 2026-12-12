@@ -122,6 +122,8 @@ A project agent can alert its team when a P1 ticket gets blocked. A personal man
 | One project, for example Jointly | `/mcp/lore-jointly/events` | `lore_project_work` with `key` and `status: "all"` |
 | All accessible active projects | `/mcp/-/portfolio` | `lore_portfolio_work` with `context`, `key` and `status: "all"` |
 
+Ask **“What got done across my projects this week?”** The read-only `lore_portfolio_done` tool on `/mcp/-/portfolio` returns a few bullets per project for a period: tickets completed and pull requests merged, condensed by a model, each bullet naming the tickets or PRs it stands on. It defaults to the last 7 days; pass `from`/`to` (end exclusive) or `days`, a `tz`, and `context` for one project. Headers carry exact counts, a PR in a repository several projects share is reported once, and a period with six items or fewer is listed as recorded with no model. `lore_done` on a project connection (`/mcp/lore-jointly`) answers the same question for that project.
+
 Use the full HTTPS URL on your Lore host. Both endpoints are read-only. People sign in with board OAuth and peer agents use their VM grant. Lore checks access on each poll. The project URL fixes the scope even if the caller has access to other projects. On the portfolio URL, omit `arguments.context` to watch the portfolio or set it to a repo name such as `lore-jointly` to watch just that project. The existing `/mcp/lore-jointly` connection serves the usual project memory and editing tools.
 
 ### Run a blocker watch

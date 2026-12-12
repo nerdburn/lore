@@ -7,6 +7,7 @@ import { z } from 'zod4'
 import type { BareProject } from './board/access.js'
 import { BoardSnapshots, readBlockedBlob, trackerBlob } from './board/snapshots.js'
 import { BLOCKED_EVENT, type BlockedChange } from './blocked-events.js'
+import { doneRange, portfolioDone, renderPortfolio } from './done.js'
 
 const extension = 'io.modelcontextprotocol/events'
 const scope = z.object({ context: z.string().min(1).optional() }).strict()
@@ -54,6 +55,16 @@ const workQuery = z.object({
   priority: z.enum(['P1', 'P2', 'P3']).optional(), includeArchived: z.boolean().default(false),
   offset: z.number().int().nonnegative().default(0), limit: z.number().int().min(1).max(100).default(50),
 })
+
+const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/)
+const doneQuery = z.object({
+  from: day.optional().describe('First day, YYYY-MM-DD. With `days` and no `to`, the period runs `days` days from here.'),
+  to: day.optional().describe('Day after the last day, YYYY-MM-DD (the period is [from, to)).'),
+  days: z.number().int().min(1).max(366).optional().describe('Length in days when `from` or `to` is missing. Default 7; with neither date, the last 7 days including today.'),
+  tz: z.string().optional().describe('IANA timezone the days are counted in. Default UTC.'),
+  context: z.string().optional().describe('One project (its context name) instead of all of them.'),
+  limit: z.number().int().min(1).max(20).optional().describe('Most bullets per project. Default 4, or 8 for one project.'),
+}).strict()
 
 export class HostedTickets {
   private snapshots: BoardSnapshots
@@ -123,6 +134,17 @@ export class HostedTickets {
       const end = q.offset + q.limit
       const result = { projects: summaries, tickets, total, nextOffset: end < total ? end : null }
       return { content: [{ type: 'text', text: JSON.stringify(result) }] }
+    })
+    if (!projectScope) server.registerTool('lore_portfolio_done', {
+      description: 'What was finished across your projects in a period, as a few bullets per project ready to relay: tickets completed and pull requests merged, condensed, each bullet naming the tickets or PRs it stands on. Use when asked what got done, shipped or delivered this week, last month, or between two dates. Defaults to the last 7 days including today, in active projects. Headers carry exact counts; bullets summarise the titles and are not a full list. A pull request in a repository several projects share is reported once, under those projects. Pass context for one project in more detail. Meetings, messages and work in progress are not included.',
+      inputSchema: doneQuery, annotations: { readOnlyHint: true },
+    }, async q => {
+      let range
+      try { range = doneRange(q) } catch (err) { return { content: [{ type: 'text', text: (err as Error).message }], isError: true } }
+      const visible = projects(q.context)
+      const sections = await portfolioDone(visible.map(p => ({ dir: join(this.repos, p.context + '.git'), fallbackName: p.config.client?.name ?? p.config.project })), range)
+      confirm(visible, q.context)
+      return { content: [{ type: 'text', text: renderPortfolio(sections, range, q.limit ?? (q.context ? 8 : 4)) }] }
     })
     if (modern) {
       for (const [method, mode] of [['events/stream', 'push'], ['events/subscribe', 'webhook'], ['events/unsubscribe', 'webhook']]) {

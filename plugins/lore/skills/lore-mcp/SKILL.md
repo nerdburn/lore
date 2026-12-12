@@ -130,6 +130,12 @@ look for that in Slack or a pin before stating it as settled.
   this in scope"): `lore_recall` with `category: "sow"`; cite the SOW's
   `file`. "How much is left" cannot be answered until the scheduling source
   is connected — say so rather than reasoning from dates.
+- **What got done** ("what shipped this week", "what did we finish in
+  November", "what was delivered"): **`lore_done`**. It returns a few
+  bullets for the period, condensed from tickets completed and pull
+  requests merged, with exact counts in the header. Default is the last 7
+  days; pass `from`/`to` (end exclusive) or `days`. Relay the bullets as
+  they are. Work still open is `lore_status`, not this.
 - **Status questions** ("what's outstanding", "where are we", "status
   update", "what's left"): **`lore_status`, and nothing else.** It returns
   the answer already written — a short summary from the last fold, anything

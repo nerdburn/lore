@@ -3,7 +3,7 @@ import { join, normalize } from 'node:path'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod'
-import { git, NoContextError, readRegistry, resolveContext, type ResolvedContext, type ResolveOptions } from '../context.js'
+import { NoContextError, readRegistry, resolveContext, type ResolvedContext, type ResolveOptions, pullCache } from '../context.js'
 import { recallData, roadmapAnswer } from '../recall.js'
 import { readRoadmap } from '../roadmap.js'
 import { liveCoverageCache } from '../request-coverage.js'
@@ -27,6 +27,16 @@ import { queryLoad, loadQuerySchema } from '../load/query.js'
 import { readLoad, loadFreshness } from '../load/store.js'
 import { portfolioLoad, portfolioQuerySchema } from '../load/portfolio.js'
 import { portfolioEntries } from './load.js'
+import { doneRange, projectDone, renderDone } from '../done.js'
+import { dateSchema, timezoneSchema } from '../load/schema.js'
+
+const doneInput = {
+  from: dateSchema.optional().describe('First day, YYYY-MM-DD. With `days` and no `to`, the period runs `days` days from here.'),
+  to: dateSchema.optional().describe('Day after the last day, YYYY-MM-DD (the period is [from, to)).'),
+  days: z.number().int().min(1).max(366).optional().describe('Length in days when `from` or `to` is missing. Default 7; with neither date, the last 7 days including today.'),
+  tz: timezoneSchema.optional().describe('IANA timezone the days are counted in. Default: the project Load timezone, otherwise UTC.'),
+  limit: z.number().int().min(1).max(20).optional().describe('Most bullets to show. Default 8.'),
+}
 
 const PULL_INTERVAL_MS = 60_000
 
@@ -45,6 +55,7 @@ export const MCP_TOOLS: readonly { name: string; writes: boolean; summary: strin
   { name: 'lore_grep', writes: false, summary: 'regex search across synced memory' },
   { name: 'lore_read', writes: false, summary: 'read a file or line range from the context repo' },
   { name: 'lore_status', writes: false, summary: "what's outstanding, ready to relay: summary, live open work, freshness" },
+  { name: 'lore_done', writes: false, summary: 'what was finished in a period, in a few bullets: tickets completed and PRs merged' },
   { name: 'lore_request_triage', writes: false, summary: 'compare an incoming ask to project goals and show work already underway' },
   { name: 'lore_recall', writes: false, summary: 'pins, tracker, derived artifacts, reports, SOWs at once' },
   { name: 'lore_sync_now', writes: false, summary: 'pull, and ask the host to sync (and fold) now' },
@@ -183,7 +194,7 @@ export function createServer(ctx: ResolvedContext, rememberOpts: { cwd: string; 
     if (ctx.mode !== 'cache' || Date.now() - lastPull < PULL_INTERVAL_MS) return
     lastPull = Date.now()
     try {
-      git(ctx.root, 'pull', '--ff-only', '--quiet')
+      pullCache(ctx.root)
     } catch {
       /* offline — serve the cached copy */
     }
@@ -275,6 +286,19 @@ export function createServer(ctx: ResolvedContext, rememberOpts: { cwd: string; 
     async () => {
       freshen()
       return text(statusView(ctx.root, ctx.config))
+    },
+  )
+
+  tool(
+    'lore_done',
+    {
+      description: `${label}What this project finished in a period, as a few bullets ready to relay: tickets completed and pull requests merged, condensed, each bullet naming the tickets or PRs it stands on. Use when asked what got done, shipped or delivered this week, last month, or between two dates. Defaults to the last 7 days including today. The header carries the exact counts; the bullets are a summary of the titles, not a full list. Meetings, messages and work still in progress are not included: use lore_status for what is open.`,
+      inputSchema: doneInput,
+    },
+    async ({ limit, ...period }) => {
+      freshen()
+      const range = doneRange({ ...period, tz: period.tz ?? ctx.config.load?.timezone })
+      return text(renderDone(await projectDone(ctx.root, range), range, limit))
     },
   )
 

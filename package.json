@@ -1,6 +1,6 @@
 {
   "name": "@nerdburn/lore",
-  "version": "0.5.10",
+  "version": "0.5.11",
   "description": "Git-native project memory for agents. Everything derived from sources of truth, except what you explicitly ask it to remember.",
   "type": "module",
   "bin": {
@@ -15,7 +15,7 @@
     "integrations"
   ],
   "scripts": {
-    "build": "tsc",
+    "build": "tsc && chmod +x dist/cli.js",
     "dev": "tsx src/cli.ts",
     "typecheck": "tsc --noEmit",
     "test": "tsx --test test/*.test.ts",

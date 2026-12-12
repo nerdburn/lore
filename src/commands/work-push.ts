@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { resolveEnvRefs } from '../config.js'
 import { jiraApiFromConfig, type JiraApi, type JiraBoard, type JiraSprint, type JiraTransition } from '../connectors/jira.js'
-import { git, readGlobalConfig, resolveContext } from '../context.js'
+import { readGlobalConfig, resolveContext, pullCache } from '../context.js'
 import { authorizeWrite } from '../write.js'
 import { applyChange, findItem, type LoreWorkItem, type WorkStatus } from '../work.js'
 import { sshTargetFromRemote } from './refresh.js'
@@ -85,7 +85,7 @@ export async function workPush(cwd: string, input: WorkPushInput, opts: WorkWrit
     result.ranOn = 'host'
     if (!input.dryRun) {
       try {
-        git(ctx.root, 'pull', '--ff-only', '--quiet')
+        pullCache(ctx.root)
       } catch {
         /* the next read pulls */
       }
