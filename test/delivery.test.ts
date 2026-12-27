@@ -5,7 +5,8 @@ import { test } from 'node:test'
 import { stringify } from 'yaml'
 import { loadConfig } from '../src/config.js'
 import { explicitPrReference, reconcileDelivery } from '../src/delivery.js'
-import { type Fetch } from '../src/jev.js'
+import { createHash } from 'node:crypto'
+import { JEV_MODEL, type Fetch } from '../src/jev.js'
 import { describeWorkForPrompt, mirrorExternal, parseWorkItems, readWorkItems, relatedPrDelta, writeWorkItems, type LoreWorkItem, type RelatedPullRequest } from '../src/work.js'
 import { recallData } from '../src/recall.js'
 import { extract, streamFiles } from '../src/commands/extract.js'
@@ -100,6 +101,38 @@ test('delivery: Jev matches different wording, assesses coverage separately and 
   await reconcileDelivery(other.root, other.config, { at: AT, apiKey: 'test', fetch: negative.fetch })
   assert.equal(negative.calls, 1)
   assert.equal(rows(other.root)[0].related_prs, undefined)
+})
+
+test('delivery: a PR touched without a change to what the model reads is not assessed again', async () => {
+  const unrelated = { body: 'Changes unrelated account analytics.' }
+  const { root, config } = fixture([ticket()], [pr(42, unrelated)])
+  const jev = fakeJev(0.1, 0.01)
+  const file = join(root, 'context/work/github/acme__web.yaml')
+  await reconcileDelivery(root, config, { at: AT, apiKey: 'test', fetch: jev.fetch })
+  writeFileSync(file, stringify([pr(42, { ...unrelated, updated_at: '2026-09-30T18:00:00Z' })]))
+  await reconcileDelivery(root, config, { at: AT, apiKey: 'test', fetch: jev.fetch })
+  assert.equal(jev.calls, 1, 'a comment, label or bulk edit only moves updated_at')
+  writeFileSync(file, stringify([pr(42, { body: 'Now also resets passwords.', updated_at: '2026-09-30T19:00:00Z' })]))
+  await reconcileDelivery(root, config, { at: AT, apiKey: 'test', fetch: jev.fetch })
+  assert.equal(jev.calls, 2, 'a new description is new evidence')
+})
+
+test('delivery: judgments cached before updated_at left the key are carried over, not asked again', async () => {
+  const body = 'Changes unrelated account analytics.'
+  const { root, config } = fixture([ticket()], [pr(42, { body })])
+  const t = ticket(), p = pr(42, { body })
+  const legacy = createHash('sha256').update(JSON.stringify([1, JEV_MODEL, { key: t.key, title: t.title, description: t.description, external: undefined },
+    p.repo, p.number, p.title, p.body, p.state, p.draft, p.merged, p.updated_at])).digest('hex')
+  const cachePath = join(root, 'context/delivery/matches.json')
+  mkdirSync(join(root, 'context/delivery'), { recursive: true })
+  writeFileSync(cachePath, JSON.stringify({ [legacy]: { related: 0.1, coverage: 0.01 } }))
+  const jev = fakeJev()
+  await reconcileDelivery(root, config, { at: AT, apiKey: 'test', fetch: jev.fetch })
+  assert.equal(jev.calls, 0)
+  const keys = Object.keys(JSON.parse(readFileSync(cachePath, 'utf8')))
+  assert.equal(keys.length, 1)
+  assert.notEqual(keys[0], legacy, 'stored under the new key from here on')
+  assert.equal(rows(root)[0].related_prs, undefined)
 })
 
 test('delivery: requirement edits invalidate cached coverage and trigger reassessment', async () => {

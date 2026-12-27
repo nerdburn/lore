@@ -20,7 +20,17 @@ const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(va
 function ticketScope(item: LoreWorkItem) {
   return { key: item.key, title: item.title, description: item.description ?? '', external: item.external?.id }
 }
+/**
+ * Identifies a judgment by what the model reads. The PR's `updated_at` is not
+ * part of it: a comment, a label or a repository-wide edit moves that time
+ * without changing the evidence, and each one re-queued the PR against every
+ * open ticket (Marble, 2026-12-17: one bulk touch of marble-web queued 68k pairs).
+ */
 function pairHash(item: LoreWorkItem, pr: PullRequest): string {
+  return digest([VERSION, JEV_MODEL, ticketScope(item), pr.repo, pr.number, pr.title, pr.body ?? '', pr.state, pr.draft, pr.merged])
+}
+/** The key judgments were cached under before `updated_at` left it; read once to carry them over. */
+function legacyPairHash(item: LoreWorkItem, pr: PullRequest): string {
   return digest([VERSION, JEV_MODEL, ticketScope(item), pr.repo, pr.number, pr.title, pr.body ?? '', pr.state, pr.draft, pr.merged, pr.updated_at])
 }
 function containsReference(text: string, ref: string): boolean {
@@ -95,7 +105,11 @@ export async function reconcileDelivery(root: string, config: LoreConfig, opts: 
   }
   const judgments = new Map<string, Judgment>()
   const pending = pairs.filter(p => {
-    const c = cache[p.hash]
+    let c = cache[p.hash]
+    if (!c) {
+      const carried = cache[legacyPairHash(p.item, p.pr)]
+      if (carried) c = cache[p.hash] = carried
+    }
     if (c && [c.related, c.coverage].every(n => Number.isFinite(n) && n >= 0 && n <= 1)) {
       judgments.set(p.hash, c)
       return false
@@ -176,6 +190,9 @@ export async function reconcileDelivery(root: string, config: LoreConfig, opts: 
         reason: explicit ?? (judgment && judgment.related < MATCH_THRESHOLD ? 'Previously related; current evidence no longer clearly supports this match.' : old?.reason ?? 'Lore matched this PR to the requested work.'),
         ...(judgment ? { relevance: judgment.related, coverage: judgment.coverage } : {}),
       }
+      // A link that differs only in its hash keeps the stored one: a change to
+      // how judgments are keyed is not new evidence about the ticket.
+      if (old && JSON.stringify({ ...old, evidence_hash: '' }) === JSON.stringify({ ...link, evidence_hash: '' })) continue
       // Sync has no Jev call but may reuse an unchanged cached judgment.
       links.set(pr.url, link)
     }
