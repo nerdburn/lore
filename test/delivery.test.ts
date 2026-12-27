@@ -117,6 +117,19 @@ test('delivery: a PR touched without a change to what the model reads is not ass
   assert.equal(jev.calls, 2, 'a new description is new evidence')
 })
 
+test('delivery: a linked PR that was only touched writes no history and no delivery event', async () => {
+  const { root, config } = fixture()
+  await reconcileDelivery(root, config, { at: AT })
+  const before = rows(root)[0]
+  const events = streamFiles(root).filter(f => f.path.includes('/delivery/')).map(f => f.text.length)
+  writeFileSync(join(root, 'context/work/github/acme__web.yaml'), stringify([pr(42, { updated_at: '2026-09-30T18:00:00Z' })]))
+  assert.equal((await reconcileDelivery(root, config, { at: AT })).changed, 0)
+  assert.deepEqual(rows(root)[0], before)
+  assert.deepEqual(streamFiles(root).filter(f => f.path.includes('/delivery/')).map(f => f.text.length), events)
+  writeFileSync(join(root, 'context/work/github/acme__web.yaml'), stringify([pr(42, { draft: false, updated_at: '2026-09-30T19:00:00Z' })]))
+  assert.equal((await reconcileDelivery(root, config, { at: AT })).changed, 1, 'leaving draft is a real change')
+})
+
 test('delivery: judgments cached before updated_at left the key are carried over, not asked again', async () => {
   const body = 'Changes unrelated account analytics.'
   const { root, config } = fixture([ticket()], [pr(42, { body })])
@@ -253,7 +266,8 @@ test('extract: historical delivery evidence reaches the fold with PR matching di
   // A local fake Claude executable validates plumbing, never calls a model.
   writeFileSync(join(bin, 'claude'), `#!/usr/bin/env node
 const fs = require('node:fs');
-const prompt = fs.readFileSync(0, 'utf8');
+const at = process.argv.indexOf('--system-prompt');
+const prompt = (at > 0 ? process.argv[at + 1] + '\\n\\n' : '') + fs.readFileSync(0, 'utf8');
 if (prompt.includes('# New material')) {
   fs.writeFileSync(${JSON.stringify(promptFile)}, prompt);
   console.log(JSON.stringify({result: JSON.stringify({requests: [], decisions: [], roadmap: [], contradictions: [], work_new: [], work_changes: [{key: 'ACM-1', status: 'in_progress', reason: 'Backend merged, UI and email remain', sources: ['https://github.com/acme/web/pull/42'], confidence: 'high', evidence_date: '2026-09-29'}]})}));

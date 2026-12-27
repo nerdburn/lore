@@ -192,7 +192,11 @@ export async function reconcileDelivery(root: string, config: LoreConfig, opts: 
       }
       // A link that differs only in its hash keeps the stored one: a change to
       // how judgments are keyed is not new evidence about the ticket.
-      if (old && JSON.stringify({ ...old, evidence_hash: '' }) === JSON.stringify({ ...link, evidence_hash: '' })) continue
+      // Nor is a PR's last-touched time: recording each one wrote a ticket
+      // history entry and a delivery event — and so paid for a fold — on
+      // every push to a draft (Merrin, week of 2026-12-20: delivery events in 300 commits).
+      const same = (l: RelatedPullRequest) => JSON.stringify({ ...l, evidence_hash: '', updated_at: '' })
+      if (old && same(old) === same(link)) continue
       // Sync has no Jev call but may reuse an unchanged cached judgment.
       links.set(pr.url, link)
     }

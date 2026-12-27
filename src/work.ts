@@ -1187,14 +1187,41 @@ export function applyFoldCreations(items: LoreWorkItem[], prefix: string, propos
 }
 
 /** The tracker as the fold and the report see it: open items plus anything touched in the last two weeks. */
-export function describeWorkForPrompt(items: LoreWorkItem[], today: string): string {
+/** How much of a ticket's description the fold reads when the new material does not name the ticket. */
+const BRIEF_DESCRIPTION_CHARS = 300
+
+/** Tickets whose key appears in `material` — the ones a fold needs in full. */
+export function namedIn(material: string): (item: Pick<LoreWorkItem, 'key'>) => boolean {
+  const keys = new Set((material.toUpperCase().match(/\b[A-Z][A-Z0-9]*-\d+\b/g) ?? []))
+  return (item) => keys.has(item.key.toUpperCase())
+}
+
+/**
+ * The tracker as a prompt reads it. With `inFull`, only the tickets it picks
+ * carry their whole description and each related pull request; the others
+ * get the start of the description and a count of their PRs — enough to
+ * recognise the work and move its status. Every ticket in full was the
+ * larger half of a fold's input on a busy project (Merrin, 2026-12-27:
+ * 752k chars of tickets beside 81k of new material).
+ */
+export function describeWorkForPrompt(items: LoreWorkItem[], today: string, inFull?: (item: LoreWorkItem) => boolean): string {
   const cutoff = new Date(new Date(today).getTime() - 14 * 86_400_000).toISOString().slice(0, 10)
+  const brief = (i: LoreWorkItem) => {
+    const text = (i.description ?? '').replace(/\s+/g, ' ').trim()
+    const description = text ? `\n  Description (start): ${text.length > BRIEF_DESCRIPTION_CHARS ? `${text.slice(0, BRIEF_DESCRIPTION_CHARS)}…` : text}` : ''
+    const prs = i.related_prs ?? []
+    const counts = ['merged', 'open', 'draft', 'closed'].map(s => [prs.filter(p => p.status === s).length, s] as const).filter(([n]) => n > 0).map(([n, s]) => `${n} ${s}`)
+    return `${description}${prs.length ? `\n  Related PRs: ${counts.join(', ')}` : ''}`
+  }
   return items
     .map((i, idx) => ({ i, idx }))
     .filter(({ i }) => i.state === 'open' || i.updated >= cutoff)
     .map(
-      ({ i, idx }) =>
-        `${i.key} | rank ${idx + 1} | ${i.status}${i.priority ? ` | ${i.priority}` : ''}${i.assignee ? ` | ${i.assignee}` : ''}${i.labels.length ? ` | #${i.labels.join(' #')}` : ''} | ${i.title}${
+      ({ i, idx }) => inFull && !inFull(i)
+        ? `${i.key} | rank ${idx + 1} | ${i.status}${i.priority ? ` | ${i.priority}` : ''}${i.assignee ? ` | ${i.assignee}` : ''}${i.labels.length ? ` | #${i.labels.join(' #')}` : ''} | ${i.title}${
+          i.external ? ` | ${i.external.system} ${i.external.key}: ${i.external.status}` : ''
+        }${requestIds(i).length ? ` | requests ${requestIds(i).join(', ')}` : ''}${brief(i)}`
+        : `${i.key} | rank ${idx + 1} | ${i.status}${i.priority ? ` | ${i.priority}` : ''}${i.assignee ? ` | ${i.assignee}` : ''}${i.labels.length ? ` | #${i.labels.join(' #')}` : ''} | ${i.title}${
           i.external ? ` | ${i.external.system} ${i.external.key}: ${i.external.status}` : ''
         }${requestIds(i).length ? ` | requests ${requestIds(i).join(', ')}` : ''}${i.description ? `\n  Description: ${i.description.slice(0, 6000)}` : ''}${describeDelivery(i) ? `\n${describeDelivery(i)}` : ''}`,
     )

@@ -135,14 +135,32 @@ speaks the Anthropic Messages API and holds the key off-VM — verified with
 backend via the preinstalled `claude` CLI.
 
 The fold is a delta — the model returns only new or changed items, and the
-runner keeps everything else — so each timer fold costs what happened since
-the last one, not the size of the project's memory. A run with no new
-material makes no LLM call, which is what makes a 15-minute timer cheap. Two models: `LORE_MODEL`
+runner keeps everything else — so what a fold writes tracks what happened
+since the last one. A run with no new material makes no LLM call. Two models: `LORE_MODEL`
 (default `claude-opus-4-8`) for a first fold or a multi-batch re-fold, and
 `LORE_MODEL_INCREMENTAL` (default `claude-sonnet-5`) for the routine one-batch
 delta. Set both to the same id to use one model everywhere. Check the
 incremental model is reachable through the LLM integration before relying on
 it: `journalctl -u lore-sync` shows `[sdk:<model>]` on the extracting line.
+
+**What a fold costs.** The output is a delta, but the input is not: every
+fold reads the project's memory so it can tell new from recorded. Three
+things keep that in check.
+
+- The fold reads what can still change in full — open and in-progress
+  requests, the last 14 days of closed requests and decisions, the roadmap,
+  and the tickets the new material names — and everything else as a line or
+  two per item.
+- The timer folds a project at most every `LORE_FOLD_INTERVAL_MIN` minutes
+  (default 60; `0` folds on every run with new material). Sync still runs
+  every 15 minutes, so new messages are searchable at once; only the derived
+  requests, decisions and tickets wait. A merged pull request folds at once,
+  and so does `lore refresh --fold`.
+- Each model call is logged with its token counts to
+  `LORE_USAGE_DIR/llm-usage.jsonl` (default: `LORE_LOAD_METRICS_DIR`, else
+  `~/.lore/load-metrics`). `lore usage --days 30 --by both` totals it by
+  project and kind of call. The directory must be writable by the service
+  user.
 
 **Jev classification.** Set `TYPESAFE_API_KEY` in `/etc/lore/env` for PR
 matching and Load screening. These send relevant client material to TypeSafe.
