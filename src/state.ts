@@ -32,6 +32,10 @@ export interface LoreState {
   sources?: Record<string, SourceHealth>
   lastSync?: string
   lastExtract?: string
+  /** When the artifact fold last ran a model call; `lastExtract` moves on every run, folded or not. */
+  lastFold?: string
+  /** Set while new material is waiting for the next fold (run-all folds at most every so often); cleared when it folds. */
+  foldHeldSince?: string
   /**
    * Stream files the fold has already consumed, by path relative to the
    * context root → byte length when folded. A file whose length differs is

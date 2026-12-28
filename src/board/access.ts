@@ -2,7 +2,8 @@ import { existsSync, readdirSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { cachedBoardFile } from './cache.js'
 import { configSchema, type LoreConfig } from '../config.js'
-import { parseWorkItems, workFile, workPrefix, type LoreWorkItem } from '../work.js'
+import { workPrefix, type LoreWorkItem } from '../work.js'
+import { trackerItems, trackerOid } from '../work-git.js'
 
 /**
  * Who may see which board. Two roles per project, from lore.json `board`:
@@ -122,11 +123,24 @@ export function assigneeResolver(config: LoreConfig, profiles: Record<string, { 
   }
 }
 
-/** The tracker table at HEAD of the bare repo — always current, no clone involved. */
+// One parsed tracker per project, replaced when its Git id moves. Shared: callers must not mutate the items.
+const trackers = new Map<string, { oid: string; items: LoreWorkItem[] }>()
+
+/** The tracker at HEAD of the bare repo — always current, no clone involved. */
 export function bareWorkItems(reposDir: string, p: BareProject): { prefix: string; items: LoreWorkItem[] } {
   const prefix = workPrefix(p.config)
   try {
-    return { prefix, items: cachedBoardFile(join(reposDir, `${p.context}.git`), workFile(prefix), parseWorkItems) }
+    const dir = join(reposDir, `${p.context}.git`)
+    const oid = trackerOid(dir, prefix)
+    const key = JSON.stringify([dir, prefix])
+    const cached = trackers.get(key)
+    if (!oid) { trackers.delete(key); return { prefix, items: [] } }
+    if (cached?.oid === oid) return { prefix, items: cached.items }
+    const items = trackerItems(dir, oid, prefix)
+    trackers.delete(key)
+    trackers.set(key, { oid, items })
+    if (trackers.size > 64) trackers.delete(trackers.keys().next().value!)
+    return { prefix, items }
   } catch {
     return { prefix, items: [] }
   }
