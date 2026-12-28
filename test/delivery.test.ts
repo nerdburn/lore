@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { openProjectCache } from '../src/cache-db.js'
 import { stringify } from 'yaml'
 import { loadConfig } from '../src/config.js'
 import { explicitPrReference, reconcileDelivery } from '../src/delivery.js'
@@ -117,6 +118,19 @@ test('delivery: a PR touched without a change to what the model reads is not ass
   assert.equal(jev.calls, 2, 'a new description is new evidence')
 })
 
+test('delivery: a linked PR that was only touched writes no history and no delivery event', async () => {
+  const { root, config } = fixture()
+  await reconcileDelivery(root, config, { at: AT })
+  const before = rows(root)[0]
+  const events = streamFiles(root).filter(f => f.path.includes('/delivery/')).map(f => f.text.length)
+  writeFileSync(join(root, 'context/work/github/acme__web.yaml'), stringify([pr(42, { updated_at: '2026-09-30T18:00:00Z' })]))
+  assert.equal((await reconcileDelivery(root, config, { at: AT })).changed, 0)
+  assert.deepEqual(rows(root)[0], before)
+  assert.deepEqual(streamFiles(root).filter(f => f.path.includes('/delivery/')).map(f => f.text.length), events)
+  writeFileSync(join(root, 'context/work/github/acme__web.yaml'), stringify([pr(42, { draft: false, updated_at: '2026-09-30T19:00:00Z' })]))
+  assert.equal((await reconcileDelivery(root, config, { at: AT })).changed, 1, 'leaving draft is a real change')
+})
+
 test('delivery: judgments cached before updated_at left the key are carried over, not asked again', async () => {
   const body = 'Changes unrelated account analytics.'
   const { root, config } = fixture([ticket()], [pr(42, { body })])
@@ -129,9 +143,14 @@ test('delivery: judgments cached before updated_at left the key are carried over
   const jev = fakeJev()
   await reconcileDelivery(root, config, { at: AT, apiKey: 'test', fetch: jev.fetch })
   assert.equal(jev.calls, 0)
-  const keys = Object.keys(JSON.parse(readFileSync(cachePath, 'utf8')))
-  assert.equal(keys.length, 1)
-  assert.notEqual(keys[0], legacy, 'stored under the new key from here on')
+  // The judgments now live in the project's cache database, under the new key; the file in the repository is gone.
+  assert.ok(!existsSync(cachePath), 'the committed cache file is removed once carried over')
+  const db = openProjectCache(root)!
+  assert.equal(db.count('pr-match'), 1)
+  assert.equal(db.getMany('pr-match', [legacy]).size, 0, 'stored under the new key from here on')
+  db.close()
+  await reconcileDelivery(root, config, { at: AT, apiKey: 'test', fetch: jev.fetch })
+  assert.equal(jev.calls, 0, 'and answers the next run from there')
   assert.equal(rows(root)[0].related_prs, undefined)
 })
 
@@ -253,7 +272,8 @@ test('extract: historical delivery evidence reaches the fold with PR matching di
   // A local fake Claude executable validates plumbing, never calls a model.
   writeFileSync(join(bin, 'claude'), `#!/usr/bin/env node
 const fs = require('node:fs');
-const prompt = fs.readFileSync(0, 'utf8');
+const at = process.argv.indexOf('--system-prompt');
+const prompt = (at > 0 ? process.argv[at + 1] + '\\n\\n' : '') + fs.readFileSync(0, 'utf8');
 if (prompt.includes('# New material')) {
   fs.writeFileSync(${JSON.stringify(promptFile)}, prompt);
   console.log(JSON.stringify({result: JSON.stringify({requests: [], decisions: [], roadmap: [], contradictions: [], work_new: [], work_changes: [{key: 'ACM-1', status: 'in_progress', reason: 'Backend merged, UI and email remain', sources: ['https://github.com/acme/web/pull/42'], confidence: 'high', evidence_date: '2026-09-29'}]})}));
@@ -344,8 +364,9 @@ test('delivery: entries stored as before-and-after lists read as the same change
   assert.deepEqual(read.history[1].change, { status: ['todo', 'in_progress'] }, 'other history is untouched')
   assert.deepEqual(read.related_prs, after, 'the current links are untouched')
   writeWorkItems(root, 'ACM', [read])
-  const stored = readFileSync(join(root, 'context/work/lore/ACM.yaml'), 'utf8')
-  assert.ok(stored.includes('removed:') && !stored.includes('- - url:'), 'the stored form is the delta')
+  const stored = readFileSync(join(root, `context/work/lore/ACM.history/${AT.slice(0, 7)}/${AT.slice(8, 10)}.jsonl`), 'utf8')
+  assert.ok(stored.includes('"removed":') && !stored.includes('"related_prs":[['), 'the stored form is the delta')
+  assert.ok(!/^\s+history:/m.test(readFileSync(join(root, 'context/work/lore/ACM.yaml'), 'utf8')), 'and the table no longer carries history')
   assert.deepEqual(rows(root), [read])
 })
 

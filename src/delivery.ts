@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { openProjectCache } from './cache-db.js'
 import type { LoreConfig } from './config.js'
 import { readWorkTable, type WorkItem } from './connectors/github.js'
 import { jevNouls, JEV_MODEL, type Fetch, type NoulQuestion } from './jev.js'
@@ -33,6 +34,60 @@ function pairHash(item: LoreWorkItem, pr: PullRequest): string {
 function legacyPairHash(item: LoreWorkItem, pr: PullRequest): string {
   return digest([VERSION, JEV_MODEL, ticketScope(item), pr.repo, pr.number, pr.title, pr.body ?? '', pr.state, pr.draft, pr.merged, pr.updated_at])
 }
+const JUDGMENTS = 'pr-match'
+const JUDGMENTS_FILE = 'context/delivery/matches.json'
+
+/**
+ * Where judgments are kept between runs. They were one JSON file in the
+ * repository, rewritten and committed whenever a pair was judged: 20 MB on
+ * Marble, committed 230 times in a week (2026-12-27). They are answers that
+ * can be asked again, not memory, so they belong in the project's cache
+ * database; the file is read once to carry them over, then removed. Where
+ * this Node has no SQLite the file stays as it was.
+ */
+function openJudgments(root: string): { load(keys: string[]): Cache; save(cache: Cache, fresh: Set<string>, active: Set<string>): void; close(): void } {
+  const path = join(root, JUDGMENTS_FILE)
+  const fromFile = (): Cache => {
+    if (!existsSync(path)) return {}
+    try {
+      const parsed = JSON.parse(readFileSync(path, 'utf8'))
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed as Cache
+    } catch { /* disposable cache */ }
+    return {}
+  }
+  const db = openProjectCache(root)
+  if (!db) {
+    return {
+      load: fromFile,
+      save(cache, _fresh, active) {
+        mkdirSync(join(root, 'context/delivery'), { recursive: true })
+        writeFileSync(path, JSON.stringify(Object.fromEntries(Object.entries(cache).filter(([key]) => active.has(key))), null, 2) + '\n')
+      },
+      close() {},
+    }
+  }
+  if (existsSync(path)) {
+    db.setMany(JUDGMENTS, Object.entries(fromFile()).map(([key, judgment]) => [key, JSON.stringify(judgment)]))
+    rmSync(path)
+  }
+  return {
+    load(keys) {
+      const cache: Cache = {}
+      for (const [key, value] of db.getMany(JUDGMENTS, keys)) {
+        try {
+          cache[key] = JSON.parse(value) as Judgment
+        } catch { /* disposable cache */ }
+      }
+      return cache
+    },
+    save(cache, fresh, active) {
+      db.setMany(JUDGMENTS, [...fresh].filter(key => cache[key]).map(key => [key, JSON.stringify(cache[key])]))
+      db.prune(JUDGMENTS, active)
+    },
+    close: () => db.close(),
+  }
+}
+
 function containsReference(text: string, ref: string): boolean {
   const escaped = ref.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   return new RegExp(`(^|[^a-zA-Z0-9_/#-])${escaped}(?![a-zA-Z0-9_/-])`, 'i').test(text)
@@ -95,20 +150,15 @@ export async function reconcileDelivery(root: string, config: LoreConfig, opts: 
       || (item.state === 'open' && (pr.state === 'open' || lastWorked(pr) >= cutoff || explicitPrReference(item, pr))))
       .map(pr => ({ item, pr, hash: pairHash(item, pr), reference: explicitPrReference(item, pr) })),
   )
-  const cachePath = join(root, 'context/delivery/matches.json')
-  let cache: Cache = {}
-  if (existsSync(cachePath)) {
-    try {
-      const parsed = JSON.parse(readFileSync(cachePath, 'utf8'))
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) cache = parsed as Cache
-    } catch { /* disposable cache */ }
-  }
+  const store = openJudgments(root)
+  const cache = store.load(pairs.flatMap(p => [p.hash, legacyPairHash(p.item, p.pr)]))
+  const fresh = new Set<string>()
   const judgments = new Map<string, Judgment>()
   const pending = pairs.filter(p => {
     let c = cache[p.hash]
     if (!c) {
       const carried = cache[legacyPairHash(p.item, p.pr)]
-      if (carried) c = cache[p.hash] = carried
+      if (carried) { c = cache[p.hash] = carried; fresh.add(p.hash) }
     }
     if (c && [c.related, c.coverage].every(n => Number.isFinite(n) && n >= 0 && n <= 1)) {
       judgments.set(p.hash, c)
@@ -148,6 +198,7 @@ export async function reconcileDelivery(root: string, config: LoreConfig, opts: 
         batch.forEach((p, index) => {
           const judgment = { related: result.answers[`related_${index}`], coverage: result.answers[`coverage_${index}`] }
           cache[p.hash] = judgment
+          fresh.add(p.hash)
           judgments.set(p.hash, judgment)
           evaluated++
         })
@@ -157,11 +208,9 @@ export async function reconcileDelivery(root: string, config: LoreConfig, opts: 
       }
     }
     // Prune superseded snapshots; cache is a performance aid, never evidence.
-    const active = new Set(pairs.map(p => p.hash))
-    cache = Object.fromEntries(Object.entries(cache).filter(([key]) => active.has(key)))
-    mkdirSync(join(root, 'context/delivery'), { recursive: true })
-    writeFileSync(cachePath, JSON.stringify(cache, null, 2) + '\n')
+    store.save(cache, fresh, new Set(pairs.map(p => p.hash)))
   }
+  store.close()
 
   // Re-read after network calls: never overwrite concurrent ticket edits.
   const items = readWorkItems(root, prefix)
@@ -192,7 +241,11 @@ export async function reconcileDelivery(root: string, config: LoreConfig, opts: 
       }
       // A link that differs only in its hash keeps the stored one: a change to
       // how judgments are keyed is not new evidence about the ticket.
-      if (old && JSON.stringify({ ...old, evidence_hash: '' }) === JSON.stringify({ ...link, evidence_hash: '' })) continue
+      // Nor is a PR's last-touched time: recording each one wrote a ticket
+      // history entry and a delivery event — and so paid for a fold — on
+      // every push to a draft (Merrin, week of 2026-12-20: delivery events in 300 commits).
+      const same = (l: RelatedPullRequest) => JSON.stringify({ ...l, evidence_hash: '', updated_at: '' })
+      if (old && same(old) === same(link)) continue
       // Sync has no Jev call but may reuse an unchanged cached judgment.
       links.set(pr.url, link)
     }

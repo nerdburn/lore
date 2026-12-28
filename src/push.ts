@@ -1,10 +1,11 @@
 // Pushing a context clone that other writers push to as well: the host's
 // sync timer, laptops, and the board/MCP writing through a cache clone.
-import { writeFileSync } from 'node:fs'
-import { basename, join } from 'node:path'
+import { existsSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { AUDIT_FILE, type AuditEntry } from './audit.js'
 import { git } from './context.js'
-import { mergeWorkItems, parseWorkItems, WORK_DIR, writeWorkItems, type LoreWorkItem } from './work.js'
+import { historyDir, mergeWorkItems, WORK_DIR, writeWorkItems, type LoreWorkItem } from './work.js'
+import { committedWorkItems } from './work-git.js'
 import { LOAD_FILE, saveLoad } from './load/store.js'
 import { mergeSemantic } from './load/semantic-events.js'
 import { buildLoad } from './load/build.js'
@@ -70,9 +71,10 @@ export function mergeRecords(root: string, upstream: string): () => void {
 
   const tables: { prefix: string; items: LoreWorkItem[] }[] = []
   const rekeyed: Record<string, string> = {}
-  for (const path of both.filter((p) => p.startsWith(`${WORK_DIR}/`) && p.endsWith('.yaml'))) {
-    const prefix = basename(path, '.yaml')
-    const r = mergeWorkItems(parseWorkItems(show(base, path)), parseWorkItems(show('HEAD', path)), parseWorkItems(show(upstream, path)), prefix)
+  // A tracker is its table and its history log; a change to either on both sides is a race on that tracker.
+  const prefixes = new Set(both.flatMap((p) => /^([^/]+)\.(?:yaml|history\/.+\.jsonl)$/.exec(p.slice(WORK_DIR.length + 1))?.[1] ?? []))
+  for (const prefix of prefixes) {
+    const r = mergeWorkItems(committedWorkItems(root, prefix, base), committedWorkItems(root, prefix, 'HEAD'), committedWorkItems(root, prefix, upstream), prefix)
     tables.push({ prefix, items: r.items })
     Object.assign(rekeyed, r.rekeyed)
   }
@@ -84,7 +86,14 @@ export function mergeRecords(root: string, upstream: string): () => void {
 
   return () => {
     if (tables.length === 0 && audit === undefined && !semantic) return
-    const paths = tables.map(({ prefix, items }) => writeWorkItems(root, prefix, items))
+    const paths = tables.flatMap(({ prefix, items }) => {
+      // The rebase replayed our log lines over theirs, hunk by hunk. Start again from
+      // their log as committed, so months already published stay byte for byte what
+      // everyone has, and let the write add the entries only we recorded.
+      if (git(root, 'ls-tree', upstream, '--', historyDir(prefix))) git(root, 'checkout', upstream, '--', historyDir(prefix))
+      const rel = writeWorkItems(root, prefix, items)
+      return existsSync(join(root, historyDir(prefix))) ? [rel, historyDir(prefix)] : [rel]
+    })
     if (semantic) { saveLoad(root, buildLoad(root, undefined, semantic)); paths.push(LOAD_FILE) }
     if (audit !== undefined) {
       writeFileSync(join(root, AUDIT_FILE), audit)

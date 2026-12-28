@@ -1,10 +1,11 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, readdirSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { loadConfig } from '../config.js'
 import { connectors } from '../connectors/index.js'
-import { git } from '../context.js'
+import { git, loreHome } from '../context.js'
+import { usageScope } from '../usage.js'
 import { acquireLock, lockHolder, tryLock } from '../lock.js'
 import type { Connector } from '../types.js'
 import { pushWithRebase } from '../push.js'
@@ -22,6 +23,8 @@ export interface RunAllOptions {
   work: string
   /** Run extract after sync (needs LLM credentials in the environment). */
   extract?: boolean
+  /** Fold each client at most this often, in minutes (default LORE_FOLD_INTERVAL_MIN, else 60; 0 folds on every run with new material). */
+  foldInterval?: number
   /** Force the weekly report regardless of the configured day. */
   report?: boolean
   /** How many clients to run at once (default 3). Clients are independent; the work is network-bound. */
@@ -37,6 +40,22 @@ export interface RunAllSummary {
 const SYNC_LOCK_WAIT_MS = 15 * 60_000
 /** Git operations on a clone are short; another run holding the git lock is committing or pushing. */
 const GIT_LOCK_WAIT_MS = 5 * 60_000
+
+/** Minutes between folds of one client: the option, else LORE_FOLD_INTERVAL_MIN, else 60. */
+export function foldInterval(opts: Pick<RunAllOptions, 'foldInterval'>, env = process.env): number {
+  const value = opts.foldInterval ?? (env.LORE_FOLD_INTERVAL_MIN !== undefined && env.LORE_FOLD_INTERVAL_MIN !== '' ? Number(env.LORE_FOLD_INTERVAL_MIN) : 60)
+  return Number.isFinite(value) && value >= 0 ? value : 60
+}
+
+/** Minutes that ticket and pull-request activity alone may wait for a fold: LORE_FOLD_QUIET_INTERVAL_MIN, else 360; 0 folds it on the ordinary interval. */
+export function quietFoldInterval(env = process.env): number {
+  const value = env.LORE_FOLD_QUIET_INTERVAL_MIN !== undefined && env.LORE_FOLD_QUIET_INTERVAL_MIN !== '' ? Number(env.LORE_FOLD_QUIET_INTERVAL_MIN) : 360
+  return Number.isFinite(value) && value >= 0 ? value : 360
+}
+
+/** Left by `lore refresh --fold` (FOLD_NOW_FILE): someone asked for a fold, so this run folds whatever is pending. */
+export const foldNowMarker = () => join(loreHome(), 'fold-now')
+let foldNow = false
 
 /**
  * The self-hosted scheduler's one job: for every context repo on this host,
@@ -74,6 +93,8 @@ export async function runAll(opts: RunAllOptions, registry: Record<string, Conne
   const summary: RunAllSummary = { ok: true, clients: {} }
   if (!existsSync(opts.repos)) throw new Error(`repos dir not found: ${opts.repos}`)
   mkdirSync(join(opts.work, '.locks'), { recursive: true })
+  foldNow = existsSync(foldNowMarker())
+  if (foldNow) rmSync(foldNowMarker(), { force: true })
 
   const bares = readdirSync(opts.repos)
     .filter((e) => e.endsWith('.git'))
@@ -177,9 +198,9 @@ async function runClient(
         // silently consume semantic evidence.
         try {
           try {
-            if (loadConfig(root).load?.semantic?.enabled) await extractSemanticLoad(root)
+            if (loadConfig(root).load?.semantic?.enabled) await usageScope(loadConfig(root).project, () => extractSemanticLoad(root))
           } catch (err) { foldFailure = err instanceof Error ? err : new Error(String(err)) }
-          await extract(root, { report: opts.report })
+          await extract(root, { report: opts.report, minFoldMinutes: foldNow ? 0 : foldInterval(opts), quietFoldMinutes: quietFoldInterval() })
         } catch (err) {
           foldFailure = err instanceof Error ? err : new Error(String(err))
         } finally {

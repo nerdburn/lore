@@ -91,7 +91,10 @@ export function buildLoad(root: string, input: LoadInputs = readLoadInputs(root)
     if (path.startsWith('context/work/lore/') && path.endsWith('.yaml')) {
       // A corrupt tracker must fail the build, never silently publish zero activity.
       if (!Array.isArray(parseYaml(raw))) throw new Error(`load: invalid tracker table ${path}`)
-      for (const item of parseWorkItems(raw)) {
+      const log = `${path.slice(0, -'.yaml'.length)}.history/`
+      const history = [...input.files].filter(([p]) => p.startsWith(log) && p.endsWith('.jsonl')).sort(([a], [b]) => a.localeCompare(b))
+        .map(([, text]) => (text.endsWith('\n') || text === '' ? text : text + '\n')).join('')
+      for (const item of parseWorkItems(raw, history)) {
         const completion = firstCompletion(item)
         if (completion) {
           const at = instant(completion.at)

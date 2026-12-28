@@ -26,7 +26,7 @@ export function readLoadInputs(root: string): LoadInputs {
   if (revision) {
     const entries = git('ls-tree', '-rz', '--full-tree', revision, '--', ...paths).toString().split('\0').filter(Boolean)
       .map(line => { const [meta, path] = line.split('\t'); const [mode, type, oid] = meta.split(' '); return { mode, type, oid, path } })
-      .filter(e => e.type === 'blob' && e.mode !== '120000' && /\.(json|md|yaml)$/.test(e.path))
+      .filter(e => e.type === 'blob' && e.mode !== '120000' && /\.(json|jsonl|md|yaml)$/.test(e.path))
     if (entries.length) {
       const output = execFileSync('git', ['-C', root, 'cat-file', '--batch'], { input: entries.map(e => e.oid).join('\n') + '\n', maxBuffer: 128 * 1024 * 1024 })
       let offset = 0
@@ -44,7 +44,7 @@ export function readLoadInputs(root: string): LoadInputs {
       if (!existsSync(path)) return
       for (const e of readdirSync(path, { withFileTypes: true })) {
         if (e.isDirectory()) visit(join(path, e.name))
-        else if (e.isFile() && /\.(md|yaml)$/.test(e.name)) files.set(relative(root, join(path, e.name)), readFileSync(join(path, e.name), 'utf8'))
+        else if (e.isFile() && /\.(md|yaml|jsonl)$/.test(e.name)) files.set(relative(root, join(path, e.name)), readFileSync(join(path, e.name), 'utf8'))
       }
     }
     for (const path of paths) {
