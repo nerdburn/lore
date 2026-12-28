@@ -35,15 +35,51 @@ export function grepContext(root: string, pattern: string, opts: GrepOptions = {
   for (const file of walk(join(root, 'context'))) {
     const rel = relative(root, file)
     if (opts.path && !rel.toLowerCase().includes(opts.path.toLowerCase())) continue
-    const lines = readFileSync(file, 'utf8').split('\n')
+    const lines = readFileSync(file, 'utf8').split('\n').map(HISTORY_LOG.test(rel) ? historyLine : (line) => line)
+    const tickets = TRACKER_TABLE.test(rel)
     for (let i = 0; i < lines.length; i++) {
-      if (re.test(lines[i])) {
-        matches.push({ file: rel, line: i + 1, text: lines[i].trim() })
+      // A ticket is one line of the table; a hit is reported as the part of the ticket that matched.
+      for (const text of tickets && lines[i].startsWith('- {') ? ticketLines(lines[i]) : [lines[i]]) {
+        if (!re.test(text)) continue
+        matches.push({ file: rel, line: i + 1, text: text.trim() })
         if (matches.length >= limit) return matches
       }
     }
   }
   return matches
+}
+
+const TRACKER_TABLE = /^context\/work\/lore\/[^/]+\.ya?ml$/
+
+/** A ticket stored as one line, as the lines a person would read: its heading, then each field and each line of its description. */
+function ticketLines(line: string): string[] {
+  try {
+    const t = JSON.parse(line.slice(2)) as Record<string, unknown> & { key: string; description?: string; related_prs?: { title: string; url: string; status: string }[] }
+    const out = [`${t.key} [${t.status}]${t.priority ? ` ${t.priority}` : ''} ${t.title}`]
+    for (const l of String(t.description ?? '').split('\n')) if (l.trim()) out.push(`${t.key} description: ${l}`)
+    for (const [field, value] of Object.entries(t)) {
+      if (['key', 'title', 'status', 'priority', 'description', 'related_prs', 'state'].includes(field) || value == null) continue
+      const text = Array.isArray(value) ? value.map((v) => (typeof v === 'string' ? v : JSON.stringify(v))).join(', ') : typeof value === 'string' ? value : JSON.stringify(value)
+      if (text) out.push(`${t.key} ${field}: ${text}`)
+    }
+    for (const pr of t.related_prs ?? []) out.push(`${t.key} pull request (${pr.status}): ${pr.title} ${pr.url}`)
+    return out
+  } catch {
+    return [line]
+  }
+}
+
+/** A tracker's history log: one JSON entry per line. */
+const HISTORY_LOG = /^context\/work\/lore\/[^/]+\.history\/.+\.jsonl$/
+
+/** A history entry as a line a person can read, the way it read when history sat in the table. */
+function historyLine(line: string): string {
+  try {
+    const h = JSON.parse(line) as { key?: string; at?: string; by?: string; via?: string; reason?: string; change?: unknown; sources?: string[] }
+    return `${h.key} ${h.at} ${h.by} via ${h.via}: ${h.reason ?? ''} ${JSON.stringify(h.change ?? {}).slice(0, 300)}${h.sources?.length ? ` ${h.sources.join(' ')}` : ''}`
+  } catch {
+    return line
+  }
 }
 
 function* walk(dir: string): Generator<string> {
@@ -56,6 +92,6 @@ function* walk(dir: string): Generator<string> {
   for (const entry of entries.sort()) {
     const path = join(dir, entry)
     if (statSync(path).isDirectory()) yield* walk(path)
-    else if (/\.(md|ya?ml)$/.test(entry)) yield path
+    else if (/\.(md|ya?ml)$/.test(entry) || (entry.endsWith('.jsonl') && /\.history(\/\d{4}-\d\d)?$/.test(dir))) yield path
   }
 }

@@ -19,6 +19,7 @@ import { recall } from './commands/recall.js'
 import { refresh } from './commands/refresh.js'
 import { remember } from './commands/remember.js'
 import { runAll } from './commands/run-all.js'
+import { readUsage, summarizeUsage, usageDir } from './usage.js'
 import { setup } from './commands/setup.js'
 import { sync } from './commands/sync.js'
 import { www } from './commands/www.js'
@@ -103,7 +104,7 @@ if (existsSync(join(root, '.env'))) process.loadEnvFile(join(root, '.env'))
 program
   .name('lore')
   .description('Git-native project memory for agents. Everything derived, except what you explicitly remember.')
-  .version('0.5.12')
+  .version('0.5.17')
   .hook('preAction', (_program, command) => {
     // Servers and the host scheduler manage their own request/run lifetimes.
     if (['mcp', 'www', 'run-all'].includes(command.name())) return
@@ -166,10 +167,29 @@ program
   .requiredOption('--work <dir>', 'directory for working clones')
   .option('--extract', 'run extract after sync (needs LLM credentials in the environment)')
   .option('--report', 'force the weekly report')
+  .option('--fold-interval <minutes>', 'fold each client at most this often; a merged pull request folds at once (default LORE_FOLD_INTERVAL_MIN, else 60; 0 = every run)')
   .option('--concurrency <n>', 'clients to run at once (default 3)', '3')
   .action(async (opts) => {
-    const summary = await runAll({ ...opts, concurrency: Number(opts.concurrency) })
+    const summary = await runAll({ ...opts, concurrency: Number(opts.concurrency), ...(opts.foldInterval !== undefined ? { foldInterval: Number(opts.foldInterval) } : {}) })
     if (!summary.ok) process.exitCode = 1
+  })
+
+program
+  .command('usage')
+  .description('model tokens used by this machine\'s folds, summaries and reports, by project (from the usage log)')
+  .option('--days <n>', 'how far back to total', '30')
+  .option('--by <field>', 'group by project, kind, or both', 'project')
+  .action((opts) => {
+    const days = Number(opts.days) > 0 ? Number(opts.days) : 30
+    const by = opts.by === 'kind' || opts.by === 'both' ? opts.by : 'project'
+    const entries = readUsage(new Date(Date.now() - days * 86_400_000).toISOString())
+    if (entries.length === 0) return console.log(`no model calls recorded in the last ${days} days (${usageDir()})`)
+    const rows = summarizeUsage(entries, by)
+    const n = (value: number) => value.toLocaleString().padStart(15)
+    console.log(`${by.padEnd(44)}${'calls'.padStart(8)}${'tokens in'.padStart(15)}${'tokens out'.padStart(15)}${'cost (cli)'.padStart(12)}`)
+    for (const r of rows) console.log(`${r.key.padEnd(44)}${String(r.calls).padStart(8)}${n(r.input)}${n(r.output)}${`$${r.costUsd.toFixed(2)}`.padStart(12)}`)
+    const total = rows.reduce((t, r) => ({ calls: t.calls + r.calls, input: t.input + r.input, output: t.output + r.output, costUsd: t.costUsd + r.costUsd }), { calls: 0, input: 0, output: 0, costUsd: 0 })
+    console.log(`${'total'.padEnd(44)}${String(total.calls).padStart(8)}${n(total.input)}${n(total.output)}${`$${total.costUsd.toFixed(2)}`.padStart(12)}`)
   })
 
 program

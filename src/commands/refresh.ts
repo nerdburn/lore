@@ -47,6 +47,8 @@ const STATUS_TIMEOUT_MS = 60_000
  */
 export const UNIT_PRELUDE = 'U=$(systemctl cat lore-sync-now.service >/dev/null 2>&1 && echo lore-sync-now.service || echo lore-sync.service)'
 export const FOLD_UNIT_PRELUDE = 'U=lore-sync.service'
+/** The timer folds a client at most hourly; this file tells the run it starts to fold what is pending now (run-all's foldNowMarker). */
+export const FOLD_NOW_CMD = 'mkdir -p "${LORE_HOME:-$HOME/.lore}" && touch "${LORE_HOME:-$HOME/.lore}/fold-now"'
 const SHOW_CMD = 'systemctl show -p Result,ExecMainStatus $U'
 
 export interface HostCommands {
@@ -63,7 +65,7 @@ export function hostCommands(fold: boolean): HostCommands {
   return {
     state: `${prelude}; systemctl is-active $U || true`,
     wait: `${prelude}; while case "$(systemctl is-active $U)" in activating|active|deactivating) true;; *) false;; esac; do sleep 5; done; ${SHOW_CMD}`,
-    start: `${prelude}; sudo systemctl start $U; ${SHOW_CMD}`,
+    start: `${prelude}; ${fold ? `${FOLD_NOW_CMD}; ` : ''}sudo systemctl start $U; ${SHOW_CMD}`,
   }
 }
 
