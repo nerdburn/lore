@@ -104,7 +104,7 @@ if (existsSync(join(root, '.env'))) process.loadEnvFile(join(root, '.env'))
 program
   .name('lore')
   .description('Git-native project memory for agents. Everything derived, except what you explicitly remember.')
-  .version('0.5.15')
+  .version('0.5.17')
   .hook('preAction', (_program, command) => {
     // Servers and the host scheduler manage their own request/run lifetimes.
     if (['mcp', 'www', 'run-all'].includes(command.name())) return
