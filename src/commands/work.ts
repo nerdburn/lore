@@ -642,9 +642,8 @@ export function workRelease(cwd: string, key: string, input: WorkReleaseInput, o
 const RENEW_MIN_MS = 15 * 60_000
 
 /**
- * Rewrite the tracker file in its current stored form. Reading already
- * presents history compactly; this stores it that way without waiting for
- * the project's next ticket write. No ticket or history entry changes, so it
+ * Rewrite the tracker in its current stored form (a file per ticket, history
+ * in its log) without waiting for the project's next ticket write. No ticket or history entry changes, so it
  * adds no history and no audit line.
  */
 export function workCompact(cwd: string, opts: ResolveOptions = {}): { file: string; before: number; after: number } {
@@ -657,7 +656,7 @@ export function workCompact(cwd: string, opts: ResolveOptions = {}): { file: str
   const after = readFileSync(path, 'utf8')
   if (after !== before && ctx.mode === 'cache') {
     git(ctx.root, 'add', rel, ...trackerPaths(ctx.root))
-    git(ctx.root, '-c', 'user.name=lore', '-c', 'user.email=lore@localhost', 'commit', '--quiet', '-m', 'lore: work store history in its own log')
+    git(ctx.root, '-c', 'user.name=lore', '-c', 'user.email=lore@localhost', 'commit', '--quiet', '-m', 'lore: work store each ticket in its own file')
     pushWithRebase(ctx.root)
   }
   return { file: rel, before: Buffer.byteLength(before), after: Buffer.byteLength(after) }

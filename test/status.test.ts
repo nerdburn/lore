@@ -64,8 +64,8 @@ async function fixture() {
     await workLabel(root, ['ACM-1'], { add: ['stripe integration'] }, { reason: 'theme' }, o('2026-09-21T09:15:00.000Z'))
   })
   // ACM-2 tracks req-0001, so that request is not listed again as untracked.
-  const file = join(root, 'context/work/lore/ACM.yaml')
-  writeFileSync(file, readFileSync(file, 'utf8').replace('"title":"Welcome email"', '"title":"Welcome email","request":"req-0001"'))
+  const file = join(root, 'context/work/lore/ACM.tickets/ACM-2.json')
+  writeFileSync(file, readFileSync(file, 'utf8').replace('"title": "Welcome email"', '"title": "Welcome email",\n  "request": "req-0001"'))
   return root
 }
 

@@ -5,7 +5,7 @@ import { git, resolveContext, type ResolvedContext } from '../context.js'
 import { GithubProjectsClient, projectConfigs, projectKey } from '../connectors/github-projects.js'
 import { reconcileProject, reconcileProjects, saveProjectSnapshot, withProjectLock } from '../projects.js'
 import { authorizeWrite } from '../write.js'
-import { applyChange, findItem, readWorkItems, workFile, workPrefix, writeWorkItems, type LoreWorkItem, type WorkStatus } from '../work.js'
+import { applyChange, findItem, readWorkItems, WORK_DIR, workPrefix, writeWorkItems, type LoreWorkItem, type WorkStatus } from '../work.js'
 import { commitWork, workAdd as addLocal, workMove as moveLocal, workSet as setLocal, type WorkAddInput, type WorkWriteOptions, type WorkSetInput, type ChangeInput } from './work.js'
 
 export interface ProjectAddInput {
@@ -22,7 +22,7 @@ function configured(ctx: ResolvedContext, key: string) {
   return cfg
 }
 function commitProjects(ctx: ResolvedContext, message: string): void {
-  const paths = [workFile(workPrefix(ctx.config)), AUDIT_FILE, 'state.json', 'context/projects/github', 'context/streams/github-projects'].filter(p => existsSync(join(ctx.root, p)))
+  const paths = [WORK_DIR, AUDIT_FILE, 'state.json', 'context/projects/github', 'context/streams/github-projects'].filter(p => existsSync(join(ctx.root, p)))
   if (ctx.mode === 'cache' && paths.length && git(ctx.root, 'status', '--porcelain', '--', ...paths).trim()) commitWork(ctx, paths, message)
 }
 

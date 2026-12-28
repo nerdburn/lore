@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { after } from 'node:test'
@@ -176,3 +176,13 @@ export const DOCX_XML = `<?xml version="1.0"?><w:document xmlns:w="w"><w:body>
 <w:tbl><w:tr><w:tc><w:p><w:r><w:t>Phase</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Weeks</w:t></w:r></w:p></w:tc></w:tr><w:tr><w:tc><w:p><w:r><w:t>Alpha</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>6</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
 <w:p><w:r><w:t>After the table.</w:t></w:r></w:p>
 </w:body></w:document>`
+
+/** Every file of the lore tracker under `root` (rank, ticket files, history log), path → content: what a fixture copies to seed another repo. */
+export function trackerFiles(root: string): Record<string, string> {
+  const dir = join(root, 'context/work/lore')
+  const files: Record<string, string> = {}
+  for (const name of readdirSync(dir, { recursive: true }) as string[]) {
+    if (statSync(join(dir, name)).isFile()) files[`context/work/lore/${name}`] = readFileSync(join(dir, name), 'utf8')
+  }
+  return files
+}

@@ -34,7 +34,7 @@ context/
     requests.yaml
     reports/2026-w28.md
   facts.yaml            # pinned layer (explicit "remember this" only)
-.lore/               # gitignored: the project's cache database (cache.sqlite); later a search index
+.lore/               # gitignored: the project's cache database (cache.sqlite), which also holds the search index
 ```
 
 ## 3. Data model

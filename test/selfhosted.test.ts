@@ -13,7 +13,7 @@ import { FOLD_UNIT_PRELUDE, hostCommands, refresh, sshTargetFromRemote, START_CM
 import { configSchema } from '../src/config.js'
 import { cachePath, isRepoRef, readGlobalConfig, remoteUrl, resolveContext, writeGlobalConfig } from '../src/context.js'
 import type { Connector, Doc } from '../src/types.js'
-import { captureConsole, makeContextRepo } from './helpers.js'
+import { captureConsole, makeContextRepo, trackerFiles } from './helpers.js'
 import { acquireLock, lockHolder, tryLock } from '../src/lock.js'
 import { loadState, updateState } from '../src/state.js'
 import { appendAudit, readAudit } from '../src/audit.js'
@@ -374,8 +374,7 @@ test('work: a ticket move racing a sync of the same ticket merges both history e
     labels: [], sources: [], created: at, updated: at,
     history: [{ at, by: 'cory', via: 'mcp', change: { created: true }, reason: 'found' }],
   }])
-  const log = 'context/work/lore/RACE.history/2026-11/13.jsonl'
-  const bare = seedBare('lore-race', { project: 'race', work: { prefix: 'RACE' }, sources: {} }, { [path]: readFileSync(join(seed, path), 'utf8'), [log]: readFileSync(join(seed, log), 'utf8') })
+  const bare = seedBare('lore-race', { project: 'race', work: { prefix: 'RACE' }, sources: {} }, trackerFiles(seed))
   const pointer = makeContextRepo({ 'lore.json': JSON.stringify({ context: 'lore-race' }) })
   const cache = resolveContext(pointer).root
 
@@ -419,7 +418,7 @@ test('run-all: a rejected push preserves large tracker and audit files plus conc
   const path = writeWorkItems(root, 'BIG', items)
   appendAudit(root, { at, action: 'work', actor: 'person', via: 'web', id: 'BIG-1', source: description })
   const bare = seedBare('lore-large-tracker', { project: 'large-tracker', sources: {} }, {
-    [path]: readFileSync(join(root, path), 'utf8'),
+    ...trackerFiles(root),
     'context/audit.jsonl': readFileSync(join(root, 'context/audit.jsonl'), 'utf8'),
   })
   const host = mkdtempSync(join(tmpdir(), 'lore-large-host-'))
@@ -446,7 +445,7 @@ test('run-all: a rejected push preserves large tracker and audit files plus conc
     g(laptop, 'add', '-A')
     g(laptop, 'commit', '--quiet', '-m', 'human completion')
     g(laptop, 'push', '--quiet', 'origin', 'main')
-    assert.ok(readFileSync(join(host, path)).length > 1024 * 1024)
+    assert.ok(readFileSync(join(host, 'context/work/lore/BIG.tickets/BIG-1.json')).length > 1024 * 1024)
     assert.ok(readFileSync(join(host, 'context/audit.jsonl')).length > 1024 * 1024)
 
     pushWithRebase(host)

@@ -10,8 +10,9 @@ import { readWorkTable as readJiraTable, type JiraWorkItem } from './connectors/
 import { readWorkTable as readLinearTable, type LinearWorkItem } from './connectors/linear.js'
 
 /**
- * The lore work tracker — `context/work/lore/<PREFIX>.yaml`, with each
- * ticket's history beside it in `context/work/lore/<PREFIX>.history/`.
+ * The lore work tracker, under `context/work/lore/`: `<PREFIX>.yaml` is the
+ * rank (one ticket key per line), `<PREFIX>.tickets/<KEY>.json` is each
+ * ticket, and `<PREFIX>.history/` is the log of every move.
  *
  * Lore is the tracker of record for every project. Jira and GitHub Issues
  * are inputs: `lore sync` mirrors their open issues into this table
@@ -24,7 +25,7 @@ import { readWorkTable as readLinearTable, type LinearWorkItem } from './connect
  * that makes an inferred status trustworthy and, later, lets `lore push`
  * write lore's state back to the external tracker.
  *
- * File order is rank. `state` is derived from `status` so recall's counts
+ * The order of the keys in `<PREFIX>.yaml` is rank. `state` is derived from `status` so recall's counts
  * (open vs closed) work on this table exactly as on the external ones.
  * Deliberately absent: estimates and SOW weeks — tickets are delivery
  * tracking, not capacity burn.
@@ -253,11 +254,26 @@ export function historyDir(prefix: string): string {
   return `${WORK_DIR}/${prefix}.history`
 }
 
+/** Where a tracker's tickets are kept: one file per ticket. */
+export function ticketsDir(prefix: string): string {
+  return `${WORK_DIR}/${prefix}.tickets`
+}
+
 export function readWorkItems(root: string, prefix: string): LoreWorkItem[] {
   const path = join(root, workFile(prefix))
   if (!existsSync(path)) return []
   const log = diskLog(root, prefix)
-  return parseTickets(readFileSync(path, 'utf8')).map((entry) => handOut(entry, log.byKey.get(entry.item.key), log))
+  return assemble(readFileSync(path, 'utf8'), diskTickets(root, prefix).map((f) => f.file)).map((entry) => handOut(entry, log.byKey.get(entry.item.key), log))
+}
+
+/**
+ * What says whether the tracker on disk is still the one a caller read: the
+ * rank file's text and each ticket file's size and time.
+ */
+export function workStamp(root: string, prefix: string): string {
+  const path = join(root, workFile(prefix))
+  if (!existsSync(path)) return ''
+  return createHash('sha1').update(readFileSync(path)).update(diskTickets(root, prefix).map((f) => f.signature).join('|')).digest('hex')
 }
 
 /**
@@ -265,11 +281,14 @@ export function readWorkItems(root: string, prefix: string): LoreWorkItem[] {
  * tickets carried 7,890 entries, 8 MB of YAML that every ticket read parsed
  * and every ticket write rewrote and committed (2026-12-27). So it is kept
  * apart from the table, as JSON lines that are only ever appended to — one
- * file per day (`2026-12/27.jsonl`), so a write touches a small file and
- * earlier days never change again. A month in one file was tried first: on
+ * file per hour (`2026-12/27/14.jsonl`), so a write touches a small file and
+ * earlier hours never change again. A month in one file was tried first: on
  * Merrin that file reached 3.5 MB, and each of some 580 writes a day would
- * have committed a new copy of it. Each line is a history entry plus the
- * ticket's `key` and its position in that ticket's history (`seq`).
+ * have committed a new copy of it. A day in one file was next, and by evening
+ * that was 145–220 KB stored again by every move, most of what a move added
+ * to the repository once tickets had their own files (2026-12-28). Each line
+ * is a history entry plus the ticket's `key` and its position in that
+ * ticket's history (`seq`).
  *
  * A table may still carry history inside its tickets: that is how it was
  * stored before, and how a client on an older lore writes it. Readers take
@@ -339,13 +358,13 @@ export function parseHistorySegment(text: string, where: string): HistorySegment
   return parseLogLines(text, where)
 }
 
-/** The log's files under `dir`, oldest first: `YYYY-MM/DD.jsonl`, then any at the top (entries without a date). */
-function logFiles(dir: string): string[] {
+/** The log's files under `dir`: `YYYY-MM/DD/HH.jsonl`, `YYYY-MM/DD.jsonl` from when a day was one file, and any at the top (entries without a date). */
+function logFiles(dir: string, under = ''): string[] {
   if (!existsSync(dir)) return []
   const files: string[] = []
-  for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-    if (entry.isDirectory()) for (const f of readdirSync(join(dir, entry.name)).sort()) { if (f.endsWith('.jsonl')) files.push(`${entry.name}/${f}`) }
-    else if (entry.name.endsWith('.jsonl')) files.push(entry.name)
+  for (const entry of readdirSync(join(dir, under), { withFileTypes: true })) {
+    if (entry.isDirectory()) files.push(...logFiles(dir, `${under}${entry.name}/`))
+    else if (entry.name.endsWith('.jsonl')) files.push(under + entry.name)
   }
   return files.sort()
 }
@@ -411,14 +430,13 @@ function notLogged(history: WorkHistoryEntry[], logged: WorkHistoryEntry[]): Wor
 /** A caller's own copy of a ticket: its logged history first, then anything the table itself still carries. */
 function handOut(entry: ParsedTicket, logged: WorkHistoryEntry[] | undefined, log?: DiskLog): LoreWorkItem {
   const item = structuredClone(entry.item)
-  if (entry.chunk !== undefined) SOURCE.set(item, entry)
   const fromLog = logged ? structuredClone(logged) : []
   item.history = [...fromLog, ...notLogged(item.history, fromLog)]
   LOGGED.set(item, { known: new Set(fromLog), log })
   return item
 }
 
-const HISTORY_DAY = /^(\d{4}-\d\d)-(\d\d)/
+const HISTORY_HOUR = /^(\d{4}-\d\d)-(\d\d)(?:T(\d\d))?/
 
 /** Add to the log whatever each ticket's history holds that the log does not. */
 function appendHistory(root: string, prefix: string, items: LoreWorkItem[]): void {
@@ -429,8 +447,8 @@ function appendHistory(root: string, prefix: string, items: LoreWorkItem[]): voi
     const read = LOGGED.get(item)
     const fresh = read && read.log === log ? item.history.filter((h) => !read.known.has(h)) : notLogged(item.history, logged)
     fresh.forEach((entry, n) => {
-      const day = HISTORY_DAY.exec(entry.at)
-      const file = day ? `${day[1]}/${day[2]}.jsonl` : 'undated.jsonl'
+      const hour = HISTORY_HOUR.exec(entry.at)
+      const file = !hour ? 'undated.jsonl' : hour[3] ? `${hour[1]}/${hour[2]}/${hour[3]}.jsonl` : `${hour[1]}/${hour[2]}.jsonl`
       files.set(file, (files.get(file) ?? '') + JSON.stringify({ key: item.key, seq: logged.length + n, ...entry }) + '\n')
     })
   }
@@ -469,18 +487,12 @@ interface ParsedTicket {
   item: LoreWorkItem
   /** The item as parsed, without its history, to tell whether a caller's copy still matches it. */
   json: string
-  /** The entry's text in the file; absent when the table could not be cut into entries. */
+  /** The entry's text in a table; absent for a ticket file, and when the table could not be cut into entries. */
   chunk?: string
-  /** Whether `chunk` is exactly what serializing `item` gives. Decided on first write. */
-  canonical?: boolean
 }
 const TICKETS = new Map<string, ParsedTicket>()
 const TICKETS_MAX_BYTES = 32 * 1024 * 1024
 let ticketBytes = 0
-/** Where each ticket handed to a caller came from. */
-const SOURCE = new WeakMap<LoreWorkItem, ParsedTicket>()
-/** A ticket's entry in the table: one line. */
-const tableLine = (item: LoreWorkItem) => `- ${JSON.stringify(tableRow(item))}\n`
 
 /** The text of each top-level entry, or undefined when the table is not laid out one entry after another. */
 function splitTable(body: string): string[] | undefined {
@@ -529,7 +541,7 @@ function tableRow(item: LoreWorkItem): Omit<LoreWorkItem, 'history'> {
 }
 const tableJson = (item: LoreWorkItem) => JSON.stringify(tableRow(item))
 
-/** Shared, never handed out: callers get copies from `parseWorkItems`. */
+/** A table that holds its tickets. Shared, never handed out: callers get copies from `parseWorkItems`. */
 function parseTickets(text: string): ParsedTicket[] {
   if (text === '') return []
   const body = text.replace(/^(#.*\n)+/, '')
@@ -597,45 +609,166 @@ function parseWholeTable(body: string): ParsedTicket[] {
 }
 
 /**
- * A tracker table's text → items, with their history from `history` (the
- * log's text) and from the table itself where it still carries any. Missing
- * historical files use ''; invalid records must fail closed.
+ * A table held every ticket, so each ticket write stored a new copy of all
+ * of them: about 400 KB added to Merrin's repository per move even as one
+ * line per ticket, some 580 times a day (2026-12-28). So a ticket is its own
+ * file, `<PREFIX>.tickets/<KEY>.json`, and a move stores that one file. What
+ * is left of the table is the rank: `<PREFIX>.yaml` lists the keys in order.
+ *
+ * A lore from before this reads that list as a table without tickets in it
+ * and stops ("every ticket must have a key and title") rather than treating
+ * the project as empty and numbering new tickets from 1. A table that still
+ * holds its tickets reads as before, and the next write gives each its file.
  */
-export function parseWorkItems(text: string, history?: string | HistorySegment[]): LoreWorkItem[] {
+const TICKET_KEY = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
+
+/** One ticket file, parsed. Opaque to callers, who keep it by the file's Git id and hand a list of them to `parseWorkItems`. */
+export interface TicketFile {
+  entry: ParsedTicket
+}
+
+export function parseTicketFile(text: string, where: string): TicketFile {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch (cause) {
+    throw new Error(`Invalid ticket file ${where}; refusing to discard ticket records`, { cause })
+  }
+  if (!validTicket(parsed)) throw new Error(`Invalid ticket file ${where}: a ticket must have a key and title`)
+  const item = normalizeTicket(parsed)
+  return { entry: { item, json: tableJson(item) } }
+}
+
+/** A ticket's file: readable, and a change to one field is a change to one line. */
+const ticketText = (item: LoreWorkItem) => JSON.stringify(tableRow(item), null, 2) + '\n'
+
+/** The keys a rank file lists, or undefined when the text is a table holding the tickets themselves. */
+function parseRank(body: string): string[] | undefined {
+  if (body.trim() === '[]') return []
+  // Nothing at all after the header is a cut-off file, which the table reader refuses.
+  if (body.trim() === '') return undefined
+  const keys: string[] = []
+  for (const line of body.split('\n')) {
+    if (line === '') continue
+    if (!line.startsWith('- ') || !TICKET_KEY.test(line.slice(2))) return undefined
+    keys.push(line.slice(2))
+  }
+  return keys
+}
+
+const keyNumber = (key: string) => Number(/(\d+)$/.exec(key)?.[1] ?? Number.MAX_SAFE_INTEGER)
+
+/** The tracker's tickets in rank order, from its rank file (or older table) and its ticket files. */
+function assemble(text: string, files: TicketFile[] | undefined): ParsedTicket[] {
+  const rank = parseRank(text.replace(/^(#.*\n)+/, ''))
+  if (!rank) return parseTickets(text)
+  const byKey = new Map<string, ParsedTicket>()
+  for (const { entry } of files ?? []) {
+    if (byKey.has(entry.item.key)) throw new Error(`Invalid work tracker: duplicate key ${entry.item.key}`)
+    byKey.set(entry.item.key, entry)
+  }
+  const entries: ParsedTicket[] = []
+  const ranked = new Set<string>()
+  for (const key of rank) {
+    if (ranked.has(key)) throw new Error(`Invalid work tracker: duplicate key ${key}`)
+    ranked.add(key)
+    const entry = byKey.get(key)
+    if (!entry) throw new Error(`Invalid work tracker: ${key} is ranked but has no ticket file; refusing to discard ticket records`)
+    entries.push(entry)
+  }
+  // A ticket with a file is a ticket: one the rank does not list yet (two clones each added one) goes last.
+  const unranked = [...byKey.keys()].filter((key) => !ranked.has(key)).sort((a, b) => keyNumber(a) - keyNumber(b) || a.localeCompare(b))
+  for (const key of unranked) entries.push(byKey.get(key)!)
+  return entries
+}
+
+interface DiskTicket {
+  signature: string
+  text: string
+  file: TicketFile
+}
+const DISK_TICKETS = new Map<string, DiskTicket>()
+const DISK_TICKETS_MAX = 50_000
+
+/** The ticket files on disk now, each parsed once per version of the file. */
+function diskTickets(root: string, prefix: string): DiskTicket[] {
+  const dir = join(root, ticketsDir(prefix))
+  if (!existsSync(dir)) return []
+  const out: DiskTicket[] = []
+  for (const name of readdirSync(dir).sort()) {
+    if (!name.endsWith('.json')) continue
+    const path = join(dir, name)
+    const stat = statSync(path)
+    const signature = `${name}:${stat.size}:${stat.mtimeMs}`
+    let ticket = DISK_TICKETS.get(path)
+    if (ticket?.signature !== signature) {
+      const text = readFileSync(path, 'utf8')
+      const file = parseTicketFile(text, `${ticketsDir(prefix)}/${name}`)
+      if (`${file.entry.item.key}.json` !== name) throw new Error(`Invalid ticket file ${ticketsDir(prefix)}/${name}: it holds ${file.entry.item.key}`)
+      ticket = { signature, text, file }
+      DISK_TICKETS.set(path, ticket)
+      if (DISK_TICKETS.size > DISK_TICKETS_MAX) DISK_TICKETS.delete(DISK_TICKETS.keys().next().value!)
+    }
+    out.push(ticket)
+  }
+  return out
+}
+
+function replaceFile(path: string, text: string): void {
+  const temp = `${path}.${randomUUID()}.tmp`
+  try {
+    writeFileSync(temp, text)
+    renameSync(temp, path)
+  } finally { rmSync(temp, { force: true }) }
+}
+
+/**
+ * A tracker's rank file (or older table) → items, with their history from
+ * `history` (the log's text) and from the table itself where it still
+ * carries any, and the tickets from `tickets` where the text is a rank.
+ * Missing historical files use ''; invalid records must fail closed.
+ */
+export function parseWorkItems(text: string, history?: string | HistorySegment[], tickets?: TicketFile[]): LoreWorkItem[] {
   const log = typeof history === 'string' ? (history ? parseHistoryLog(history) : undefined) : history?.length ? groupLog(history.flat()) : undefined
-  return parseTickets(text).map((entry) => handOut(entry, log?.get(entry.item.key)))
+  return assemble(text, tickets).map((entry) => handOut(entry, log?.get(entry.item.key)))
 }
 
 export function writeWorkItems(root: string, prefix: string, items: LoreWorkItem[]): string {
   const rel = workFile(prefix)
   const path = join(root, rel)
   const keys = new Set(items.map(i => i.key))
-  const missing = (existsSync(path) ? parseTickets(readFileSync(path, 'utf8')) : []).filter(e => !keys.has(e.item.key))
+  const before = existsSync(path) ? readFileSync(path, 'utf8') : undefined
+  const onDisk = new Map(diskTickets(root, prefix).map((t) => [t.file.entry.item.key, t]))
+  const missing = (before === undefined ? [] : assemble(before, [...onDisk.values()].map((t) => t.file))).filter(e => !keys.has(e.item.key))
   if (missing.length) throw new Error(`Refusing to remove ${missing.length} ticket records from ${rel}; archive tickets instead`)
   if (keys.size !== items.length) throw new Error(`Refusing duplicate ticket keys in ${rel}`)
-  mkdirSync(join(root, WORK_DIR), { recursive: true })
-  for (const i of items) i.state = stateFor(i.status)
-  const chunks = items.map((item) => {
-    const source = SOURCE.get(item)
-    if (source && source.item.history.length === 0 && tableJson(item) === source.json) {
-      source.canonical ??= tableLine(source.item) === source.chunk
-      if (source.canonical) return source.chunk!
-    }
-    return tableLine(item)
-  })
+  for (const i of items) {
+    if (!validTicket(i)) throw new Error(`Invalid work tracker: every ticket must have a key and title`)
+    if (!TICKET_KEY.test(i.key)) throw new Error(`Invalid ticket key ${JSON.stringify(i.key)}: letters, digits, dot, dash and underscore only`)
+    i.state = stateFor(i.status)
+  }
   const text = `# Lore work tracker (${prefix}) — the tracker of record. Written by \`lore work\`, by \`lore sync\` (mirroring Jira/GitHub) and by the fold.\n` +
-      `# Never hand-edit: every change goes through a command so it lands in the item's history (${prefix}.history/). File order is rank.\n` +
-      (chunks.length ? chunks.join('') : stringify([]))
-  // Validate before replacing anything; readers must see the old complete
-  // table or the new complete table, never an in-progress/truncated write.
-  parseTickets(text)
-  // History first: a table that says a ticket moved must never lack the entry saying why.
+      `# Never hand-edit: every change goes through a command so it lands in the item's history (${prefix}.history/).\n` +
+      `# This file is the rank, highest first. Each ticket is a file in ${prefix}.tickets/. Reading them needs lore 0.5.18 or later.\n` +
+      (items.length ? items.map((i) => `- ${i.key}\n`).join('') : stringify([]))
+  // History first: a ticket that says it moved must never lack the entry saying why.
   appendHistory(root, prefix, items)
-  const temp = `${path}.${randomUUID()}.tmp`
-  try {
-    writeFileSync(temp, text)
-    renameSync(temp, path)
-  } finally { rmSync(temp, { force: true }) }
+  // Then the tickets, then the rank that names them: a reader in between sees the
+  // tracker as it was (an older table still holds its tickets until it is replaced).
+  let made = false
+  for (const item of items) {
+    const next = ticketText(item)
+    if (onDisk.get(item.key)?.text === next) continue
+    if (!made) {
+      mkdirSync(join(root, ticketsDir(prefix)), { recursive: true })
+      made = true
+    }
+    replaceFile(join(root, ticketsDir(prefix), `${item.key}.json`), next)
+  }
+  if (before !== text) {
+    mkdirSync(join(root, WORK_DIR), { recursive: true })
+    replaceFile(path, text)
+  }
   return rel
 }
 

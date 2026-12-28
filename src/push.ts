@@ -4,7 +4,7 @@ import { existsSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { AUDIT_FILE, type AuditEntry } from './audit.js'
 import { git } from './context.js'
-import { historyDir, mergeWorkItems, WORK_DIR, writeWorkItems, type LoreWorkItem } from './work.js'
+import { historyDir, mergeWorkItems, ticketsDir, WORK_DIR, writeWorkItems, type LoreWorkItem } from './work.js'
 import { committedWorkItems } from './work-git.js'
 import { LOAD_FILE, saveLoad } from './load/store.js'
 import { mergeSemantic } from './load/semantic-events.js'
@@ -71,8 +71,11 @@ export function mergeRecords(root: string, upstream: string): () => void {
 
   const tables: { prefix: string; items: LoreWorkItem[] }[] = []
   const rekeyed: Record<string, string> = {}
-  // A tracker is its table and its history log; a change to either on both sides is a race on that tracker.
-  const prefixes = new Set(both.flatMap((p) => /^([^/]+)\.(?:yaml|history\/.+\.jsonl)$/.exec(p.slice(WORK_DIR.length + 1))?.[1] ?? []))
+  // A tracker is its rank, its ticket files and its history log; a change to any of them on both sides is a race on
+  // that tracker, even where the two sides touched different files (each moved a ticket, on different days).
+  const trackers = (paths: Iterable<string>) => new Set([...paths].flatMap((p) => /^([^/]+)\.(?:yaml|history\/.+\.jsonl|tickets\/.+\.json)$/.exec(p.slice(WORK_DIR.length + 1))?.[1] ?? []))
+  const theirTrackers = trackers(changed(upstream))
+  const prefixes = new Set([...trackers(ours)].filter((prefix) => theirTrackers.has(prefix)))
   for (const prefix of prefixes) {
     const r = mergeWorkItems(committedWorkItems(root, prefix, base), committedWorkItems(root, prefix, 'HEAD'), committedWorkItems(root, prefix, upstream), prefix)
     tables.push({ prefix, items: r.items })
@@ -92,7 +95,7 @@ export function mergeRecords(root: string, upstream: string): () => void {
       // everyone has, and let the write add the entries only we recorded.
       if (git(root, 'ls-tree', upstream, '--', historyDir(prefix))) git(root, 'checkout', upstream, '--', historyDir(prefix))
       const rel = writeWorkItems(root, prefix, items)
-      return existsSync(join(root, historyDir(prefix))) ? [rel, historyDir(prefix)] : [rel]
+      return [rel, historyDir(prefix), ticketsDir(prefix)].filter((p) => existsSync(join(root, p)))
     })
     if (semantic) { saveLoad(root, buildLoad(root, undefined, semantic)); paths.push(LOAD_FILE) }
     if (audit !== undefined) {

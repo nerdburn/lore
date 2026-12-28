@@ -28,12 +28,12 @@ export interface ProjectCache {
   close(): void
 }
 
-interface Statement {
+export interface Statement {
   run(...args: unknown[]): unknown
   get(...args: unknown[]): unknown
   all(...args: unknown[]): unknown[]
 }
-interface Database {
+export interface Database {
   exec(sql: string): void
   prepare(sql: string): Statement
   close(): void
@@ -75,9 +75,15 @@ export function cacheDbPath(root: string): string {
  * it would have sped up.
  */
 export function openProjectCache(root: string): ProjectCache | undefined {
+  const db = openCacheDatabase(root)
+  return db && projectCache(db)
+}
+
+/** The project's cache database itself, for a cache that needs tables of its own (the search index). Undefined as `openProjectCache` is. */
+export function openCacheDatabase(root: string): Database | undefined {
   const lib = loadSqlite()
   if (!lib) return undefined
-  let db: Database
+  let db: Database | undefined
   try {
     const dir = join(root, '.lore')
     mkdirSync(dir, { recursive: true })
@@ -86,9 +92,16 @@ export function openProjectCache(root: string): ProjectCache | undefined {
     // The sync timer, the web server and a person's command may all have it open.
     db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000')
     db.exec('CREATE TABLE IF NOT EXISTS cache (space TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, updated TEXT NOT NULL, PRIMARY KEY (space, key)) WITHOUT ROWID')
+    return db
   } catch {
+    try {
+      db?.close()
+    } catch { /* never opened */ }
     return undefined
   }
+}
+
+function projectCache(db: Database): ProjectCache {
   const transaction = (fn: () => void) => {
     db.exec('BEGIN IMMEDIATE')
     try {
