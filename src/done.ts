@@ -8,7 +8,8 @@ import { readWorkTable } from './connectors/github.js'
 import { loreHome } from './context.js'
 import { explicitPrReference } from './delivery.js'
 import { localDay } from './load/actors.js'
-import { parseWorkItems, workFile, workPrefix, type LoreWorkItem } from './work.js'
+import { workPrefix, type LoreWorkItem } from './work.js'
+import { committedWorkItems } from './work-git.js'
 
 /**
  * "What got done": the work a project finished in a period, short enough to
@@ -133,10 +134,9 @@ export function readDone(dir: string, range: DoneRange): { name: string; facts: 
   const raw = committed(dir, 'lore.json')
   if (!raw) throw new Error('no lore.json at HEAD')
   const config: LoreConfig = configSchema.parse(JSON.parse(raw))
-  const tracker = committed(dir, workFile(workPrefix(config)))
   const repos = config.sources.github && !config.sources.github.disabled ? ((config.sources.github.repos ?? []) as string[]) : []
   const prs = repos.flatMap(repo => readWorkTable(committed(dir, `context/work/github/${repo.replace('/', '__')}.yaml`)).map(pr => ({ ...pr, repo })))
-  return { name: config.client?.name ?? config.project, facts: collectDone(tracker ? parseWorkItems(tracker) : [], prs, range) }
+  return { name: config.client?.name ?? config.project, facts: collectDone(committedWorkItems(dir, workPrefix(config)), prs, range) }
 }
 
 const SYSTEM = `You write the "what got done" summary of a software project for the people running it.

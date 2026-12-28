@@ -22,6 +22,7 @@ import {
   shortTitle,
   stateFor,
   summarizeForRecall,
+  WORK_DIR,
   WORK_PRIORITIES,
   WORK_STATUSES,
   workFile,
@@ -120,9 +121,14 @@ function mutate(
  * a rejected push is merged record by record and retried (pushWithRebase) —
  * a ticket move must not be lost to timing, nor leave the cache mid-rebase.
  */
+/** The tracker's directory, when there is one: a ticket write changes the table and its history log together. */
+function trackerPaths(root: string): string[] {
+  return existsSync(join(root, WORK_DIR)) ? [WORK_DIR] : []
+}
+
 export function commitWork(ctx: ResolvedContext, rel: string | string[], message: string): void {
   if (ctx.mode !== 'cache') return
-  git(ctx.root, 'add', ...(Array.isArray(rel) ? rel : [rel]), AUDIT_FILE)
+  git(ctx.root, 'add', ...(Array.isArray(rel) ? rel : [rel]), ...trackerPaths(ctx.root), AUDIT_FILE)
   git(ctx.root, '-c', 'user.name=lore', '-c', 'user.email=lore@localhost', 'commit', '--quiet', '-m', message)
   try {
     pushWithRebase(ctx.root)
@@ -524,7 +530,7 @@ function decideAndPush<T>(
     const rel = writeWorkItems(ctx.root, prefix, items)
     for (const key of touched) appendAudit(ctx.root, { at, action: 'work', actor, via, id: key })
     if (ctx.mode !== 'cache') return result
-    git(ctx.root, 'add', rel, AUDIT_FILE)
+    git(ctx.root, 'add', rel, ...trackerPaths(ctx.root), AUDIT_FILE)
     git(ctx.root, '-c', 'user.name=lore', '-c', 'user.email=lore@localhost', 'commit', '--quiet', '-m', `lore: work ${message}`)
     try {
       git(ctx.root, 'push', '--quiet')
@@ -650,8 +656,8 @@ export function workCompact(cwd: string, opts: ResolveOptions = {}): { file: str
   const rel = writeWorkItems(ctx.root, prefix, readWorkItems(ctx.root, prefix))
   const after = readFileSync(path, 'utf8')
   if (after !== before && ctx.mode === 'cache') {
-    git(ctx.root, 'add', rel)
-    git(ctx.root, '-c', 'user.name=lore', '-c', 'user.email=lore@localhost', 'commit', '--quiet', '-m', 'lore: work compact history (related PR evidence stored as changes)')
+    git(ctx.root, 'add', rel, ...trackerPaths(ctx.root))
+    git(ctx.root, '-c', 'user.name=lore', '-c', 'user.email=lore@localhost', 'commit', '--quiet', '-m', 'lore: work store history in its own log')
     pushWithRebase(ctx.root)
   }
   return { file: rel, before: Buffer.byteLength(before), after: Buffer.byteLength(after) }

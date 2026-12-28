@@ -184,11 +184,11 @@ export class HostedTickets {
       const target = pos.page ? pos.page.target : head
       // Read the live tracker first. A damaged current tracker must fail the poll
       // without advancing its cursor. A missing historical blob is a replay gap.
-      const current = await readBlockedBlob(repo, head)
+      const current = await readBlockedBlob(repo, head, p)
       let before: BlockedChange[], after: BlockedChange[]
       try {
-        before = await readBlockedBlob(repo, pos.base)
-        after = head === target ? current : await readBlockedBlob(repo, target)
+        before = await readBlockedBlob(repo, pos.base, p)
+        after = head === target ? current : await readBlockedBlob(repo, target, p)
       } catch {
         truncated = true
         continue

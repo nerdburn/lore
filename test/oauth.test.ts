@@ -166,8 +166,8 @@ test('oauth: a member signs in on the board, approves, and gets every tool; writ
   assert.ok(tools.includes('lore_work_add') && tools.includes('lore_grep'))
   const added = await client.callTool({ name: 'lore_work_add', arguments: { title: 'From my laptop', reason: 'testing oauth' } })
   assert.ok(!added.isError, JSON.stringify(added))
-  const tracker = git(join(bares, 'lore-acme.git'), 'show', 'HEAD:context/work/lore/ACM.yaml')
-  assert.match(tracker, /by: jane@acme\.com/)
+  const tracker = git(join(bares, 'lore-acme.git'), 'show', `HEAD:context/work/lore/ACM.history/${new Date().toISOString().slice(0, 7)}/${new Date().toISOString().slice(8, 10)}.jsonl`)
+  assert.match(tracker, /"by":"jane@acme\.com"/)
   await client.close()
 
   // Bound to lore-acme: it opens nothing else.

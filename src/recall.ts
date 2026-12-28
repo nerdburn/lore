@@ -2,7 +2,7 @@ import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { parse } from 'yaml'
 import { readSows, summarizeSow, type SowSummary } from './sow.js'
-import { hasLabel, labelCounts, summarizeForRecall, type LoreWorkItem } from './work.js'
+import { hasLabel, labelCounts, readWorkItems, summarizeForRecall, type LoreWorkItem } from './work.js'
 import { degraded, sourceStatuses, type SourceStatus } from './health.js'
 import { loadState } from './state.js'
 import type { Client, Lifecycle, LoreConfig } from './config.js'
@@ -110,9 +110,10 @@ export function recallData(
       for (const entry of readdirSync(dir).sort()) {
         if (!/\.ya?ml$/.test(entry)) continue
         const rel = `context/work/${source}/${entry}`
-        const items = (parse(readFileSync(join(dir, entry), 'utf8')) as Record<string, unknown>[] | null) ?? []
+        // The lore tracker keeps history beside its table, and `last` comes from it.
+        const items = source === 'lore' ? [] : (parse(readFileSync(join(dir, entry), 'utf8')) as Record<string, unknown>[] | null) ?? []
         const raw = Array.isArray(items) ? items : []
-        const all = source === 'lore' ? raw.map((i) => summarizeForRecall(i as unknown as LoreWorkItem) as unknown as Record<string, unknown>) : raw
+        const all = source === 'lore' ? readWorkItems(root, entry.replace(/\.ya?ml$/, '')).map((i) => summarizeForRecall(i) as unknown as Record<string, unknown>) : raw
         const list = opts.label ? all.filter((i) => Array.isArray(i.labels) && hasLabel(i.labels.map(String), opts.label!)) : all
         if (opts.label && list.length === 0) continue
         const open = list.filter((i) => i.state === 'open')

@@ -47,6 +47,12 @@ export function foldInterval(opts: Pick<RunAllOptions, 'foldInterval'>, env = pr
   return Number.isFinite(value) && value >= 0 ? value : 60
 }
 
+/** Minutes that ticket and pull-request activity alone may wait for a fold: LORE_FOLD_QUIET_INTERVAL_MIN, else 360; 0 folds it on the ordinary interval. */
+export function quietFoldInterval(env = process.env): number {
+  const value = env.LORE_FOLD_QUIET_INTERVAL_MIN !== undefined && env.LORE_FOLD_QUIET_INTERVAL_MIN !== '' ? Number(env.LORE_FOLD_QUIET_INTERVAL_MIN) : 360
+  return Number.isFinite(value) && value >= 0 ? value : 360
+}
+
 /** Left by `lore refresh --fold` (FOLD_NOW_FILE): someone asked for a fold, so this run folds whatever is pending. */
 export const foldNowMarker = () => join(loreHome(), 'fold-now')
 let foldNow = false
@@ -194,7 +200,7 @@ async function runClient(
           try {
             if (loadConfig(root).load?.semantic?.enabled) await usageScope(loadConfig(root).project, () => extractSemanticLoad(root))
           } catch (err) { foldFailure = err instanceof Error ? err : new Error(String(err)) }
-          await extract(root, { report: opts.report, minFoldMinutes: foldNow ? 0 : foldInterval(opts) })
+          await extract(root, { report: opts.report, minFoldMinutes: foldNow ? 0 : foldInterval(opts), quietFoldMinutes: quietFoldInterval() })
         } catch (err) {
           foldFailure = err instanceof Error ? err : new Error(String(err))
         } finally {
