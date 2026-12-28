@@ -277,6 +277,7 @@ function HistoryRow({ h }: { h: HistoryEntry }) {
 function describeChange(change: Record<string, unknown>): string {
   if (change.created) return 'created this ticket'
   const parts = Object.entries(change).map(([field, v]) => {
+    if (field === 'related_prs') return 'updated related PR evidence'
     if (!Array.isArray(v)) return field
     const [from, to] = v as [unknown, unknown]
     const show = (x: unknown) => (x === null || x === undefined || x === '' ? '—' : Array.isArray(x) ? x.join(', ') || '—' : field === 'status' ? (STATUS_LABEL[x as Status] ?? String(x)) : String(x))

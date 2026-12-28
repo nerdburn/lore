@@ -22,8 +22,10 @@ import {
   shortTitle,
   stateFor,
   summarizeForRecall,
+  WORK_DIR,
   WORK_PRIORITIES,
   WORK_STATUSES,
+  workFile,
   workPrefix,
   writeWorkItems,
   type ExternalRef,
@@ -119,9 +121,14 @@ function mutate(
  * a rejected push is merged record by record and retried (pushWithRebase) —
  * a ticket move must not be lost to timing, nor leave the cache mid-rebase.
  */
+/** The tracker's directory, when there is one: a ticket write changes the table and its history log together. */
+function trackerPaths(root: string): string[] {
+  return existsSync(join(root, WORK_DIR)) ? [WORK_DIR] : []
+}
+
 export function commitWork(ctx: ResolvedContext, rel: string | string[], message: string): void {
   if (ctx.mode !== 'cache') return
-  git(ctx.root, 'add', ...(Array.isArray(rel) ? rel : [rel]), AUDIT_FILE)
+  git(ctx.root, 'add', ...(Array.isArray(rel) ? rel : [rel]), ...trackerPaths(ctx.root), AUDIT_FILE)
   git(ctx.root, '-c', 'user.name=lore', '-c', 'user.email=lore@localhost', 'commit', '--quiet', '-m', message)
   try {
     pushWithRebase(ctx.root)
@@ -523,7 +530,7 @@ function decideAndPush<T>(
     const rel = writeWorkItems(ctx.root, prefix, items)
     for (const key of touched) appendAudit(ctx.root, { at, action: 'work', actor, via, id: key })
     if (ctx.mode !== 'cache') return result
-    git(ctx.root, 'add', rel, AUDIT_FILE)
+    git(ctx.root, 'add', rel, ...trackerPaths(ctx.root), AUDIT_FILE)
     git(ctx.root, '-c', 'user.name=lore', '-c', 'user.email=lore@localhost', 'commit', '--quiet', '-m', `lore: work ${message}`)
     try {
       git(ctx.root, 'push', '--quiet')
@@ -633,6 +640,28 @@ export function workRelease(cwd: string, key: string, input: WorkReleaseInput, o
 
 /** How fresh a claim must already be for `workRenew` to leave it alone, so a frequent heartbeat is not a commit every time. */
 const RENEW_MIN_MS = 15 * 60_000
+
+/**
+ * Rewrite the tracker file in its current stored form. Reading already
+ * presents history compactly; this stores it that way without waiting for
+ * the project's next ticket write. No ticket or history entry changes, so it
+ * adds no history and no audit line.
+ */
+export function workCompact(cwd: string, opts: ResolveOptions = {}): { file: string; before: number; after: number } {
+  const ctx = resolveContext(cwd, opts)
+  const prefix = workPrefix(ctx.config)
+  const path = join(ctx.root, workFile(prefix))
+  if (!existsSync(path)) return { file: workFile(prefix), before: 0, after: 0 }
+  const before = readFileSync(path, 'utf8')
+  const rel = writeWorkItems(ctx.root, prefix, readWorkItems(ctx.root, prefix))
+  const after = readFileSync(path, 'utf8')
+  if (after !== before && ctx.mode === 'cache') {
+    git(ctx.root, 'add', rel, ...trackerPaths(ctx.root))
+    git(ctx.root, '-c', 'user.name=lore', '-c', 'user.email=lore@localhost', 'commit', '--quiet', '-m', 'lore: work store history in its own log')
+    pushWithRebase(ctx.root)
+  }
+  return { file: rel, before: Buffer.byteLength(before), after: Buffer.byteLength(after) }
+}
 
 /** A holder's heartbeat: confirm every claim it holds in one write. Returns the tickets it holds. */
 export function workRenew(cwd: string, input: { holder?: string }, opts: WorkWriteOptions = {}): { held: string[]; renewed: string[] } {
@@ -794,7 +823,7 @@ export function workShow(cwd: string, key: string, opts: ResolveOptions & { json
     console.log('history:')
     for (const h of item.history) {
       const what = Object.entries(h.change)
-        .map(([f, v]) => (f === 'created' ? 'created' : `${f}: ${Array.isArray(v) ? `${v[0] ?? '—'} → ${v[1]}` : String(v)}`))
+        .map(([f, v]) => (f === 'created' ? 'created' : f === 'related_prs' ? 'related PR evidence updated' : `${f}: ${Array.isArray(v) ? `${v[0] ?? '—'} → ${v[1]}` : String(v)}`))
         .join(', ')
       console.log(`  ${h.at}  ${what}  — ${h.reason}  [${h.via}: ${h.by}${h.confidence ? `, ${h.confidence} confidence` : ''}]`)
     }

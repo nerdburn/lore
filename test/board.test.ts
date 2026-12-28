@@ -16,6 +16,7 @@ import { createBlobStore } from '../src/blobs.js'
 import { configSchema } from '../src/config.js'
 import { writeGlobalConfig } from '../src/context.js'
 import { captureConsole, makeContextRepo } from './helpers.js'
+import { committedWorkItems } from '../src/work-git.js'
 
 /**
  * The board end to end: a temp LORE_HOME whose remote is a directory of
@@ -148,7 +149,7 @@ async function signIn(email: string): Promise<string> {
 }
 
 function headTracker(): Record<string, any>[] {
-  return parse(git(join(bares, 'lore-acme.git'), 'show', 'HEAD:context/work/lore/ACM.yaml').replace(/^(#.*\n)+/, ''))
+  return committedWorkItems(join(bares, 'lore-acme.git'), 'ACM')
 }
 
 // ---- units ----

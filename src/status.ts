@@ -157,12 +157,19 @@ export function statusSummaryInput(root: string, config: Pick<LoreConfig, 'proje
   const prev = readStatusParts(root)
   const items = readWorkItems(root, workPrefix(config))
   const since = prev.summaryAt?.slice(0, 10) ?? new Date(Date.now() - 7 * 86_400_000).toISOString().slice(0, 10)
+  // Only the tickets the summary can be about: still open, moved since the
+  // last summary, or named by this fold. Every closed ticket's title and
+  // PR list went along before, on each of ~70 summaries a day. Pull request
+  // detail goes only with the tickets that moved.
+  const changed = foldChanges.join('\n')
+  const moved = (i: LoreWorkItem) => i.updated >= since || changed.includes(i.key)
+  const relevant = items.filter(i => i.state === 'open' || moved(i))
   return [
     `Today is ${today}. Project: ${config.client?.name ?? config.project}.`,
     `\n# Previous summary (${prev.summaryAt ?? 'none'})\n${prev.summary ?? '(none)'}`,
     `\n# Tracker moves since ${since}\n${describeWorkHistory(items, since) || '(none)'}`,
     `\n# What this fold changed\n${foldChanges.join('\n') || '(nothing)'}`,
-    `\n# Work descriptions (including completed tickets referenced above)\n${items.map(i => `- ${one(i.title)} [${i.key}]${describeDelivery(i) ? `\n${describeDelivery(i)}` : ''}`).join('\n') || '(none)'}`,
+    `\n# Work descriptions (including completed tickets referenced above)\n${relevant.map(i => `- ${one(i.title)} [${i.key}]${moved(i) && describeDelivery(i) ? `\n${describeDelivery(i)}` : ''}`).join('\n') || '(none)'}`,
     `\n# Outstanding now\n${renderOutstanding(root, config)}`,
   ].join('\n')
 }
@@ -205,6 +212,7 @@ function describeChange(field: string, value: unknown): string {
   if (field === 'status' && Array.isArray(value)) return `moved from ${fmt(value[0]).replaceAll('_', ' ')} to ${fmt(value[1]).replaceAll('_', ' ')}`
   if (field === 'project_link') return Array.isArray(value) && value[1] === null ? 'unlinked from GitHub project' : 'linked to GitHub project'
   if (field === 'project_write') return 'synced to GitHub project'
+  if (field === 'related_prs') return 'related PR evidence updated'
   return `${field.replaceAll('_', ' ')} ${Array.isArray(value) ? `${fmt(value[0])} → ${fmt(value[1])}` : fmt(value)}`
 }
 

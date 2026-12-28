@@ -27,6 +27,16 @@ import { queryLoad, loadQuerySchema } from '../load/query.js'
 import { readLoad, loadFreshness } from '../load/store.js'
 import { portfolioLoad, portfolioQuerySchema } from '../load/portfolio.js'
 import { portfolioEntries } from './load.js'
+import { doneRange, projectDone, renderDone } from '../done.js'
+import { dateSchema, timezoneSchema } from '../load/schema.js'
+
+const doneInput = {
+  from: dateSchema.optional().describe('First day, YYYY-MM-DD. With `days` and no `to`, the period runs `days` days from here.'),
+  to: dateSchema.optional().describe('Day after the last day, YYYY-MM-DD (the period is [from, to)).'),
+  days: z.number().int().min(1).max(366).optional().describe('Length in days when `from` or `to` is missing. Default 7; with neither date, the last 7 days including today.'),
+  tz: timezoneSchema.optional().describe('IANA timezone the days are counted in. Default: the project Load timezone, otherwise UTC.'),
+  limit: z.number().int().min(1).max(20).optional().describe('Most bullets to show. Default 8.'),
+}
 
 const PULL_INTERVAL_MS = 60_000
 
@@ -37,11 +47,15 @@ const PULL_INTERVAL_MS = 60_000
  * derives its allow list from the installed binary instead of a hand copy
  * that drifts. A test asserts the registered tools match this table exactly.
  */
+/** The ticket tools `lore_work_batch` runs. Not push (it calls Jira) or the project tools (they call GitHub). */
+const BATCHABLE = ['lore_work_add', 'lore_work_promote', 'lore_work_move', 'lore_work_set', 'lore_work_claim', 'lore_work_release', 'lore_work_label', 'lore_work_comment'] as const
+
 export const MCP_TOOLS: readonly { name: string; writes: boolean; summary: string }[] = [
   { name: 'lore_load', writes: false, summary: 'observed activity counts, project roles, source coverage and paginated evidence' },
   { name: 'lore_grep', writes: false, summary: 'regex search across synced memory' },
   { name: 'lore_read', writes: false, summary: 'read a file or line range from the context repo' },
   { name: 'lore_status', writes: false, summary: "what's outstanding, ready to relay: summary, live open work, freshness" },
+  { name: 'lore_done', writes: false, summary: 'what was finished in a period, in a few bullets: tickets completed and PRs merged' },
   { name: 'lore_request_triage', writes: false, summary: 'compare an incoming ask to project goals and show work already underway' },
   { name: 'lore_recall', writes: false, summary: 'pins, tracker, derived artifacts, reports, SOWs at once' },
   { name: 'lore_sync_now', writes: false, summary: 'pull, and ask the host to sync (and fold) now' },
@@ -60,6 +74,7 @@ export const MCP_TOOLS: readonly { name: string; writes: boolean; summary: strin
   { name: 'lore_work_release', writes: true, summary: 'let go of a claimed ticket, optionally moving it' },
   { name: 'lore_work_label', writes: true, summary: 'add or remove a project label on several tickets at once' },
   { name: 'lore_work_comment', writes: true, summary: 'comment on a work item (shown on the board with the linked issue\'s comments)' },
+  { name: 'lore_work_batch', writes: true, summary: 'several ticket writes in one call: add, promote, move, set, claim, release, label, comment' },
   { name: 'lore_work_push', writes: true, summary: 'write ticket state to Jira: transition linked issues, create missing ones, put in-flight or requested tickets in a sprint (explicit only)' },
 ]
 
@@ -196,12 +211,18 @@ export function createServer(ctx: ResolvedContext, rememberOpts: { cwd: string; 
     content: [{ type: 'text' as const, text: typeof value === 'string' ? value : JSON.stringify(value, null, 2) }],
   })
   const writes = new Set(MCP_TOOLS.filter((t) => t.writes).map((t) => t.name))
+  // The ticket tools lore_work_batch can run, by name, as registered (unserialized: the batch holds the queue).
+  type BatchHandler = (input: unknown, extra: unknown) => Promise<{ content: { type: 'text'; text: string }[] }>
+  const batchable = new Map<string, { schema: z.ZodTypeAny; run: BatchHandler }>()
   // registerTool with the write hook applied: the name decides, so the table
   // above stays the one place that says which tools write.
   const tool: McpServer['registerTool'] = (name, def, handler) => {
     // Read-only sessions never see the write tools at all.
     if (hooks.readOnly && writes.has(name)) return undefined as unknown as ReturnType<McpServer['registerTool']>
     const wrapped = writes.has(name) && hooks.serialize ? ((...args: Parameters<typeof handler>) => hooks.serialize!(async () => (handler as (...a: unknown[]) => Promise<unknown>)(...args))) : handler
+    if ((BATCHABLE as readonly string[]).includes(name)) {
+      batchable.set(name, { schema: z.object((def as { inputSchema: z.ZodRawShape }).inputSchema).strict(), run: handler as unknown as BatchHandler })
+    }
     return server.registerTool(name, def, wrapped as typeof handler)
   }
 
@@ -265,6 +286,19 @@ export function createServer(ctx: ResolvedContext, rememberOpts: { cwd: string; 
     async () => {
       freshen()
       return text(statusView(ctx.root, ctx.config))
+    },
+  )
+
+  tool(
+    'lore_done',
+    {
+      description: `${label}What this project finished in a period, as a few bullets ready to relay: tickets completed and pull requests merged, condensed, each bullet naming the tickets or PRs it stands on. Use when asked what got done, shipped or delivered this week, last month, or between two dates. Defaults to the last 7 days including today. The header carries the exact counts; the bullets are a summary of the titles, not a full list. Meetings, messages and work still in progress are not included: use lore_status for what is open.`,
+      inputSchema: doneInput,
+    },
+    async ({ limit, ...period }) => {
+      freshen()
+      const range = doneRange({ ...period, tz: period.tz ?? ctx.config.load?.timezone })
+      return text(renderDone(await projectDone(ctx.root, range), range, limit))
     },
   )
 
@@ -642,6 +676,43 @@ export function createServer(ctx: ResolvedContext, rememberOpts: { cwd: string; 
     async ({ key, body }) => {
       const c = addComment(rememberOpts.cwd, key, body, workVia)
       return text(`commented on ${key.toUpperCase()} as ${c.author}`)
+    },
+  )
+
+  tool(
+    'lore_work_batch',
+    {
+      description: archived
+        ? unavailable
+        : `Run several ticket writes in one call, in order — use it whenever you have more than two ticket changes to make (opening a set of tickets, claiming them, setting fields on several). Each operation is one of ${BATCHABLE.join(', ')} with exactly the input that tool takes, and is recorded exactly as if you had called that tool: its own history entry, reason and audit line. It stops at the first operation that fails or is refused and tells you which ran, so later operations may rely on earlier ones (but a new ticket's key is not known until the batch returns: create tickets in one batch, then act on their keys in the next).`,
+      inputSchema: {
+        operations: z.array(z.object({
+          tool: z.enum(BATCHABLE),
+          input: z.record(z.unknown()).describe('the arguments that tool takes'),
+        })).min(1).max(50),
+      },
+    },
+    async ({ operations }, extra) => {
+      const lines: string[] = []
+      for (const [n, op] of operations.entries()) {
+        const target = batchable.get(op.tool)!
+        let out: string
+        let failed = false
+        try {
+          out = (await target.run(target.schema.parse(op.input), extra)).content.map((c) => c.text).join(' ')
+          failed = out.startsWith('REFUSED')
+        } catch (err) {
+          failed = true
+          out = `FAILED — ${err instanceof z.ZodError ? err.issues.map((i) => `${i.path.join('.') || 'input'}: ${i.message}`).join('; ') : err instanceof Error ? err.message : String(err)}`
+        }
+        lines.push(`${n + 1}. ${op.tool}: ${out}`)
+        if (failed) {
+          const left = operations.length - n - 1
+          lines.push(`Stopped here: ${n} of ${operations.length} ran before this one${left ? `, ${left} after it did not run` : ''}. Nothing that ran was undone.`)
+          break
+        }
+      }
+      return text(lines.join('\n'))
     },
   )
 

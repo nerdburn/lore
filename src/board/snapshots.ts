@@ -6,30 +6,34 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { loreHome } from '../context.js'
-import { WORK_STATUSES, workFile, workPrefix, type WorkItemSummary, type WorkStatus } from '../work.js'
+import { WORK_DIR, WORK_STATUSES, workFile, workPrefix, type WorkItemSummary, type WorkStatus } from '../work.js'
 import { bareProjects, type BareProject } from './access.js'
 
 const run = promisify(execFile)
 type Counts = Record<WorkStatus, number>
+/**
+ * The Git id of a project's tracker as it stands: the tree holding the table
+ * and its history log, so it moves when either does. Null when the project
+ * has no table.
+ */
 export async function trackerBlob(repo: string, project: BareProject): Promise<string | null> {
   const path = workFile(workPrefix(project.config))
   const { stdout } = await run('git', ['-C', repo, 'ls-tree', 'HEAD', '--', path])
   if (!stdout) return null
-  const oid = /^\d+ blob ([0-9a-f]+)\t/.exec(stdout)?.[1]
-  if (!oid) throw new Error('Invalid tracker entry in the Git tree')
-  return oid
+  if (!/^\d+ blob [0-9a-f]+\t/.test(stdout)) throw new Error('Invalid tracker entry in the Git tree')
+  return (await run('git', ['-C', repo, 'rev-parse', '--verify', `HEAD:${WORK_DIR}`])).stdout.trim()
 }
 
-async function parseTrackerBlob(repo: string, oid: string, part: 'items' | 'blocked'): Promise<unknown> {
+async function parseTrackerBlob(repo: string, oid: string, part: 'items' | 'blocked', prefix: string): Promise<unknown> {
   const source = import.meta.url.endsWith('.ts')
   const worker = fileURLToPath(new URL(source ? './build-snapshot.ts' : './build-snapshot.js', import.meta.url))
-  const { stdout } = await run(process.execPath, [...(source ? ['--import', import.meta.resolve('tsx')] : []), worker, repo, oid, part],
+  const { stdout } = await run(process.execPath, [...(source ? ['--import', import.meta.resolve('tsx')] : []), worker, repo, oid, part, prefix],
     { maxBuffer: 64 * 1024 * 1024 })
   return JSON.parse(stdout)
 }
 
-export async function readBlockedBlob(repo: string, oid: string | null): Promise<BlockedChange[]> {
-  return oid ? await parseTrackerBlob(repo, oid, 'blocked') as BlockedChange[] : []
+export async function readBlockedBlob(repo: string, oid: string | null, project: BareProject): Promise<BlockedChange[]> {
+  return oid ? await parseTrackerBlob(repo, oid, 'blocked', workPrefix(project.config)) as BlockedChange[] : []
 }
 
 interface Snapshot { items: WorkItemSummary[]; counts: Counts }
@@ -75,15 +79,15 @@ export class BoardSnapshots {
     const key = dir + '/' + oid
     let job = this.pending.get(key)
     if (!job) {
-      job = this.queue.then(() => this.build(repo, oid, dir)).finally(() => this.pending.delete(key))
+      job = this.queue.then(() => this.build(repo, oid, dir, workPrefix(project.config))).finally(() => this.pending.delete(key))
       this.pending.set(key, job)
       this.queue = job.catch(() => {})
     }
     return (await job)[part]
   }
 
-  private async build(repo: string, oid: string, dir: string): Promise<Snapshot> {
-    const items = await parseTrackerBlob(repo, oid, 'items') as WorkItemSummary[]
+  private async build(repo: string, oid: string, dir: string, prefix: string): Promise<Snapshot> {
+    const items = await parseTrackerBlob(repo, oid, 'items', prefix) as WorkItemSummary[]
     const counts = count(items)
     try {
       await mkdir(dir, { recursive: true, mode: 0o700 })

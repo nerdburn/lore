@@ -65,7 +65,7 @@ async function fixture() {
   })
   // ACM-2 tracks req-0001, so that request is not listed again as untracked.
   const file = join(root, 'context/work/lore/ACM.yaml')
-  writeFileSync(file, readFileSync(file, 'utf8').replace('title: Welcome email\n', 'title: Welcome email\n  request: req-0001\n'))
+  writeFileSync(file, readFileSync(file, 'utf8').replace('"title":"Welcome email"', '"title":"Welcome email","request":"req-0001"'))
   return root
 }
 

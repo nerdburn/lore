@@ -124,7 +124,7 @@ export const slack: Connector = {
     const allowed = new Set(((ctx.config.channels as string[]) ?? []).map((c) => c.replace(/^#/, '')))
     return [...new Set(refs)].flatMap((ref) => {
       const entry = index[ref]
-      return entry && allowed.has(entry.channel.replace(/^#/, '')) ? entry.files : []
+      return entry && allowed.has(entry.channel.replace(/^#/, '')) ? entry.files.filter((f) => slackHosted(f.url)) : []
     })
   },
 
@@ -354,11 +354,27 @@ interface SlackFile {
   url_private_download?: string
 }
 
+/**
+ * Slack lists a shared Google Doc or Sheet among a message's files, but holds
+ * no bytes for it: its URL is the document's own. That is a link, already in
+ * the message text, not an attachment to import. An entry with no URL is
+ * resolved through files.info at download time, so it stays.
+ */
+function slackHosted(url: string | undefined): boolean {
+  if (!url) return true
+  try {
+    return new URL(url).hostname === 'files.slack.com'
+  } catch {
+    return false
+  }
+}
+
 function messageFiles(msg: SlackMessage, ref: string, author: string): RemoteAttachment[] {
-  return (msg.files ?? []).map((f) => {
+  return (msg.files ?? []).flatMap((f) => {
     const url = f.url_private_download || f.url_private || ''
-    return { ref, sourceId: f.id, name: f.name || f.title || f.id, mime: f.mimetype, size: f.size, url,
-      author, created: new Date(Number(msg.ts) * 1000).toISOString() }
+    if (!slackHosted(url)) return []
+    return [{ ref, sourceId: f.id, name: f.name || f.title || f.id, mime: f.mimetype, size: f.size, url,
+      author, created: new Date(Number(msg.ts) * 1000).toISOString() }]
   })
 }
 

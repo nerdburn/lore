@@ -374,7 +374,8 @@ test('work: a ticket move racing a sync of the same ticket merges both history e
     labels: [], sources: [], created: at, updated: at,
     history: [{ at, by: 'cory', via: 'mcp', change: { created: true }, reason: 'found' }],
   }])
-  const bare = seedBare('lore-race', { project: 'race', work: { prefix: 'RACE' }, sources: {} }, { [path]: readFileSync(join(seed, path), 'utf8') })
+  const log = 'context/work/lore/RACE.history/2026-11/13.jsonl'
+  const bare = seedBare('lore-race', { project: 'race', work: { prefix: 'RACE' }, sources: {} }, { [path]: readFileSync(join(seed, path), 'utf8'), [log]: readFileSync(join(seed, log), 'utf8') })
   const pointer = makeContextRepo({ 'lore.json': JSON.stringify({ context: 'lore-race' }) })
   const cache = resolveContext(pointer).root
 
