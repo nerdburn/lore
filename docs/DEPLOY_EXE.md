@@ -144,18 +144,27 @@ incremental model is reachable through the LLM integration before relying on
 it: `journalctl -u lore-sync` shows `[sdk:<model>]` on the extracting line.
 
 **What a fold costs.** The output is a delta, but the input is not: every
-fold reads the project's memory so it can tell new from recorded. Three
+fold reads the project's memory so it can tell new from recorded. Four
 things keep that in check.
 
-- The fold reads what can still change in full — open and in-progress
-  requests, the last 14 days of closed requests and decisions, the roadmap,
-  and the tickets the new material names — and everything else as a line or
-  two per item.
+- The fold reads memory by how close it is to the new material. Requests
+  and decisions that share the most words with it, anything it names, and
+  the last three days go in full. Every other open request, and the rest of
+  the last two weeks, goes as one line, so it can still be closed or
+  recognised. Older closed requests and older decisions with nothing in
+  common with the material are left out. Tickets work the same way: named
+  ones in full, related ones with the start of their description, the rest
+  as a title line. The roadmap always goes whole.
 - The timer folds a project at most every `LORE_FOLD_INTERVAL_MIN` minutes
   (default 60; `0` folds on every run with new material). Sync still runs
   every 15 minutes, so new messages are searchable at once; only the derived
   requests, decisions and tickets wait. A merged pull request folds at once,
   and so does `lore refresh --fold`.
+- Ticket and pull-request activity on its own (board moves, delivery events,
+  GitHub issues and PRs) does not start a fold: it has already changed its
+  ticket, and it is folded with the next message, meeting, document or
+  merge, or after `LORE_FOLD_QUIET_INTERVAL_MIN` minutes (default 360; `0`
+  folds it on the ordinary interval).
 - Each model call is logged with its token counts to
   `LORE_USAGE_DIR/llm-usage.jsonl` (default: `LORE_LOAD_METRICS_DIR`, else
   `~/.lore/load-metrics`). `lore usage --days 30 --by both` totals it by

@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { parse, stringify } from 'yaml'
 import type { LoreConfig } from './config.js'
+import { rankByOverlap, relevantCount } from './relevance.js'
 import { slackMessageRef } from './connectors/slack.js'
 import { readWorkTable as readGithubTable, type WorkItem as GithubItem } from './connectors/github.js'
 import { readWorkTable as readJiraTable, type JiraWorkItem } from './connectors/jira.js'
@@ -1200,13 +1201,19 @@ export function namedIn(material: string): (item: Pick<LoreWorkItem, 'key'>) => 
  * The tracker as a prompt reads it. With `inFull`, only the tickets it picks
  * carry their whole description and each related pull request; the others
  * get the start of the description and a count of their PRs — enough to
- * recognise the work and move its status. Every ticket in full was the
+ * recognise the work and move its status — and with `material`, only the
+ * tickets sharing words with it get even that; the rest are a title line
+ * (Marble, 2026-12-27: 162k chars of description starts for 758 tickets).
+ * Every ticket in full was the
  * larger half of a fold's input on a busy project (Merrin, 2026-12-27:
  * 752k chars of tickets beside 81k of new material).
  */
-export function describeWorkForPrompt(items: LoreWorkItem[], today: string, inFull?: (item: LoreWorkItem) => boolean): string {
+export function describeWorkForPrompt(items: LoreWorkItem[], today: string, inFull?: (item: LoreWorkItem) => boolean, material?: string): string {
+  // With the new material to compare against, only tickets sharing words with it show a description at all.
+  const related = material === undefined ? undefined : new Set(rankByOverlap(items.map((i) => ({ id: i.key, text: `${i.title} ${i.description ?? ''}` })), material).slice(0, relevantCount(material.length) * 2).map((r) => r.id))
   const cutoff = new Date(new Date(today).getTime() - 14 * 86_400_000).toISOString().slice(0, 10)
   const brief = (i: LoreWorkItem) => {
+    if (related && !related.has(i.key)) return ''
     const text = (i.description ?? '').replace(/\s+/g, ' ').trim()
     const description = text ? `\n  Description (start): ${text.length > BRIEF_DESCRIPTION_CHARS ? `${text.slice(0, BRIEF_DESCRIPTION_CHARS)}…` : text}` : ''
     const prs = i.related_prs ?? []
