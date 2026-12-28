@@ -19,6 +19,8 @@ lore --version
 
 `npm ci` builds the CLI and the web UI. Keep the tarball if you plan to install the same build on a server.
 
+Short-lived CLI commands that use the same checkout wait for each other, from the initial clone or pull through the final push. Other checkouts can run concurrently. Lock files stay under `~/.lore/checkout-locks` (or `$LORE_HOME/checkout-locks`). The OS releases the lock when the command exits.
+
 ## Choose where project memory lives
 
 **For one person, start locally.** Create a directory for your private context repos, such as `mkdir -p "$HOME/lore-data/repos"`. Set `remote` in `~/.lore/config.json` to that directory’s **absolute path**. Create `~/.lore` and the config file if needed. For example, on a Mac the setting might be `{ "remote": "/Users/alex/lore-data/repos" }`. You run sync locally and your MCP client starts Lore over stdio.
@@ -121,6 +123,8 @@ A project agent can alert its team when a P1 ticket gets blocked. A personal man
 | --- | --- | --- |
 | One project, for example Jointly | `/mcp/lore-jointly/events` | `lore_project_work` with `key` and `status: "all"` |
 | All accessible active projects | `/mcp/-/portfolio` | `lore_portfolio_work` with `context`, `key` and `status: "all"` |
+
+Ask **“What got done across my projects this week?”** The read-only `lore_portfolio_done` tool on `/mcp/-/portfolio` returns a few bullets per project for a period: tickets completed and pull requests merged, condensed by a model, each bullet naming the tickets or PRs it stands on. It defaults to the last 7 days; pass `from`/`to` (end exclusive) or `days`, a `tz`, and `context` for one project. Headers carry exact counts, a PR in a repository several projects share is reported once, and a period with six items or fewer is listed as recorded with no model. `lore_done` on a project connection (`/mcp/lore-jointly`) answers the same question for that project.
 
 Use the full HTTPS URL on your Lore host. Both endpoints are read-only. People sign in with board OAuth and peer agents use their VM grant. Lore checks access on each poll. The project URL fixes the scope even if the caller has access to other projects. On the portfolio URL, omit `arguments.context` to watch the portfolio or set it to a repo name such as `lore-jointly` to watch just that project. The existing `/mcp/lore-jointly` connection serves the usual project memory and editing tools.
 

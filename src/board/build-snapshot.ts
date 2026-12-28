@@ -1,12 +1,11 @@
-// Run in a child process so a large YAML history cannot block the web server.
+// Run in a child process so a large tracker cannot block the web server.
 import { blockedChanges } from '../blocked-events.js'
-import { execFileSync } from 'node:child_process'
-import { parseWorkItems, summarizeForRecall } from '../work.js'
+import { summarizeForRecall } from '../work.js'
+import { trackerItems } from '../work-git.js'
 
 try {
-  const [repo, oid, part] = process.argv.slice(2)
-  const raw = execFileSync('git', ['-C', repo, 'cat-file', 'blob', oid], { maxBuffer: 64 * 1024 * 1024 })
-  const items = parseWorkItems(raw.toString())
+  const [repo, oid, part, prefix] = process.argv.slice(2)
+  const items = trackerItems(repo, oid, prefix)
   process.stdout.write(JSON.stringify(part === 'blocked' ? blockedChanges(items) : items.map(summarizeForRecall)))
 } catch {
   process.stderr.write('Could not build the board snapshot from the tracker.\n')

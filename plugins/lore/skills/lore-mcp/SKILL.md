@@ -130,6 +130,12 @@ look for that in Slack or a pin before stating it as settled.
   this in scope"): `lore_recall` with `category: "sow"`; cite the SOW's
   `file`. "How much is left" cannot be answered until the scheduling source
   is connected — say so rather than reasoning from dates.
+- **What got done** ("what shipped this week", "what did we finish in
+  November", "what was delivered"): **`lore_done`**. It returns a few
+  bullets for the period, condensed from tickets completed and pull
+  requests merged, with exact counts in the header. Default is the last 7
+  days; pass `from`/`to` (end exclusive) or `days`. Relay the bullets as
+  they are. Work still open is `lore_status`, not this.
 - **Status questions** ("what's outstanding", "where are we", "status
   update", "what's left"): **`lore_status`, and nothing else.** It returns
   the answer already written — a short summary from the last fold, anything
@@ -300,6 +306,14 @@ not a paraphrase of the command.
 - **`lore_work_set`** — priority, assignee, labels, title, evidence links,
   the linked tracker issue, or rank (`rank_above`: a key, "top", or
   "bottom"). Reprioritise only on a decision-maker's word, and cite it.
+- **`lore_work_batch`** — several ticket writes in one call, run in order:
+  `operations: [{ tool: "lore_work_add", input: {…} }, …]`, each with
+  exactly the input that tool takes (add, promote, move, set, claim,
+  release, label, comment). Use it whenever you have more than two ticket
+  changes to make. Every operation is still recorded on its own, with its
+  own reason. It stops at the first one that fails or is refused and says
+  which ran. A new ticket's key is only known when the batch returns, so
+  create tickets in one batch and act on their keys in the next.
 - **`lore_work_label`** — put a project label (a theme, epic or workstream:
   "onboarding", "stripe integration") on several tickets in one change, or
   take one off. Use when a person asks to label, tag or group tickets. For

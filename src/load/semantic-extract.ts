@@ -61,7 +61,7 @@ export async function extractSemanticLoad(root: string, opts: SemanticExtractOpt
         if (!kept.length) { next = structuredClone(state); next.lastSuccess = new Date().toISOString(); delete next.error; break }
         attempts++
         const response = await (opts.complete ?? structuredCompletion)(SEMANTIC_SYSTEM, prompt.user + (validationFailure
-          ? `\nYour previous response failed validation: ${validationFailure}. Return a corrected complete batch. Copy evidence quotes exactly from their stated chunks; omit unsupported proposals.` : ''), SEMANTIC_OUTPUT_SCHEMA)
+          ? `\nYour previous response failed validation: ${validationFailure}. Return a corrected complete batch. Copy evidence quotes exactly from their stated chunks; omit unsupported proposals.` : ''), SEMANTIC_OUTPUT_SCHEMA, 'semantic')
         if (response.usage) { usageReported++; inputTokens += response.usage.inputTokens; outputTokens += response.usage.outputTokens; cacheReadTokens += response.usage.cacheReadTokens; cacheWriteTokens += response.usage.cacheWriteTokens }
         try {
           if (attempt === 0) next = acceptSemantic(state, kept, response.value, response.model, prompt.catalog)

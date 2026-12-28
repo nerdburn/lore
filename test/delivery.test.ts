@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { openProjectCache } from '../src/cache-db.js'
 import { stringify } from 'yaml'
 import { loadConfig } from '../src/config.js'
 import { explicitPrReference, reconcileDelivery } from '../src/delivery.js'
-import { type Fetch } from '../src/jev.js'
+import { createHash } from 'node:crypto'
+import { JEV_MODEL, type Fetch } from '../src/jev.js'
 import { describeWorkForPrompt, mirrorExternal, parseWorkItems, readWorkItems, relatedPrDelta, writeWorkItems, type LoreWorkItem, type RelatedPullRequest } from '../src/work.js'
 import { recallData } from '../src/recall.js'
 import { extract, streamFiles } from '../src/commands/extract.js'
@@ -100,6 +102,56 @@ test('delivery: Jev matches different wording, assesses coverage separately and 
   await reconcileDelivery(other.root, other.config, { at: AT, apiKey: 'test', fetch: negative.fetch })
   assert.equal(negative.calls, 1)
   assert.equal(rows(other.root)[0].related_prs, undefined)
+})
+
+test('delivery: a PR touched without a change to what the model reads is not assessed again', async () => {
+  const unrelated = { body: 'Changes unrelated account analytics.' }
+  const { root, config } = fixture([ticket()], [pr(42, unrelated)])
+  const jev = fakeJev(0.1, 0.01)
+  const file = join(root, 'context/work/github/acme__web.yaml')
+  await reconcileDelivery(root, config, { at: AT, apiKey: 'test', fetch: jev.fetch })
+  writeFileSync(file, stringify([pr(42, { ...unrelated, updated_at: '2026-09-30T18:00:00Z' })]))
+  await reconcileDelivery(root, config, { at: AT, apiKey: 'test', fetch: jev.fetch })
+  assert.equal(jev.calls, 1, 'a comment, label or bulk edit only moves updated_at')
+  writeFileSync(file, stringify([pr(42, { body: 'Now also resets passwords.', updated_at: '2026-09-30T19:00:00Z' })]))
+  await reconcileDelivery(root, config, { at: AT, apiKey: 'test', fetch: jev.fetch })
+  assert.equal(jev.calls, 2, 'a new description is new evidence')
+})
+
+test('delivery: a linked PR that was only touched writes no history and no delivery event', async () => {
+  const { root, config } = fixture()
+  await reconcileDelivery(root, config, { at: AT })
+  const before = rows(root)[0]
+  const events = streamFiles(root).filter(f => f.path.includes('/delivery/')).map(f => f.text.length)
+  writeFileSync(join(root, 'context/work/github/acme__web.yaml'), stringify([pr(42, { updated_at: '2026-09-30T18:00:00Z' })]))
+  assert.equal((await reconcileDelivery(root, config, { at: AT })).changed, 0)
+  assert.deepEqual(rows(root)[0], before)
+  assert.deepEqual(streamFiles(root).filter(f => f.path.includes('/delivery/')).map(f => f.text.length), events)
+  writeFileSync(join(root, 'context/work/github/acme__web.yaml'), stringify([pr(42, { draft: false, updated_at: '2026-09-30T19:00:00Z' })]))
+  assert.equal((await reconcileDelivery(root, config, { at: AT })).changed, 1, 'leaving draft is a real change')
+})
+
+test('delivery: judgments cached before updated_at left the key are carried over, not asked again', async () => {
+  const body = 'Changes unrelated account analytics.'
+  const { root, config } = fixture([ticket()], [pr(42, { body })])
+  const t = ticket(), p = pr(42, { body })
+  const legacy = createHash('sha256').update(JSON.stringify([1, JEV_MODEL, { key: t.key, title: t.title, description: t.description, external: undefined },
+    p.repo, p.number, p.title, p.body, p.state, p.draft, p.merged, p.updated_at])).digest('hex')
+  const cachePath = join(root, 'context/delivery/matches.json')
+  mkdirSync(join(root, 'context/delivery'), { recursive: true })
+  writeFileSync(cachePath, JSON.stringify({ [legacy]: { related: 0.1, coverage: 0.01 } }))
+  const jev = fakeJev()
+  await reconcileDelivery(root, config, { at: AT, apiKey: 'test', fetch: jev.fetch })
+  assert.equal(jev.calls, 0)
+  // The judgments now live in the project's cache database, under the new key; the file in the repository is gone.
+  assert.ok(!existsSync(cachePath), 'the committed cache file is removed once carried over')
+  const db = openProjectCache(root)!
+  assert.equal(db.count('pr-match'), 1)
+  assert.equal(db.getMany('pr-match', [legacy]).size, 0, 'stored under the new key from here on')
+  db.close()
+  await reconcileDelivery(root, config, { at: AT, apiKey: 'test', fetch: jev.fetch })
+  assert.equal(jev.calls, 0, 'and answers the next run from there')
+  assert.equal(rows(root)[0].related_prs, undefined)
 })
 
 test('delivery: requirement edits invalidate cached coverage and trigger reassessment', async () => {
@@ -220,7 +272,8 @@ test('extract: historical delivery evidence reaches the fold with PR matching di
   // A local fake Claude executable validates plumbing, never calls a model.
   writeFileSync(join(bin, 'claude'), `#!/usr/bin/env node
 const fs = require('node:fs');
-const prompt = fs.readFileSync(0, 'utf8');
+const at = process.argv.indexOf('--system-prompt');
+const prompt = (at > 0 ? process.argv[at + 1] + '\\n\\n' : '') + fs.readFileSync(0, 'utf8');
 if (prompt.includes('# New material')) {
   fs.writeFileSync(${JSON.stringify(promptFile)}, prompt);
   console.log(JSON.stringify({result: JSON.stringify({requests: [], decisions: [], roadmap: [], contradictions: [], work_new: [], work_changes: [{key: 'ACM-1', status: 'in_progress', reason: 'Backend merged, UI and email remain', sources: ['https://github.com/acme/web/pull/42'], confidence: 'high', evidence_date: '2026-09-29'}]})}));
@@ -311,8 +364,9 @@ test('delivery: entries stored as before-and-after lists read as the same change
   assert.deepEqual(read.history[1].change, { status: ['todo', 'in_progress'] }, 'other history is untouched')
   assert.deepEqual(read.related_prs, after, 'the current links are untouched')
   writeWorkItems(root, 'ACM', [read])
-  const stored = readFileSync(join(root, 'context/work/lore/ACM.yaml'), 'utf8')
-  assert.ok(stored.includes('removed:') && !stored.includes('- - url:'), 'the stored form is the delta')
+  const stored = readFileSync(join(root, `context/work/lore/ACM.history/${AT.slice(0, 7)}/${AT.slice(8, 10)}.jsonl`), 'utf8')
+  assert.ok(stored.includes('"removed":') && !stored.includes('"related_prs":[['), 'the stored form is the delta')
+  assert.ok(!/^\s+history:/m.test(readFileSync(join(root, 'context/work/lore/ACM.yaml'), 'utf8')), 'and the table no longer carries history')
   assert.deepEqual(rows(root), [read])
 })
 
@@ -324,4 +378,37 @@ test('work: a table read twice gives independent copies', () => {
   const second = parseWorkItems(text)
   assert.equal(second[0].title, ticket().title)
   assert.equal(second[0].history.length, 0)
+})
+
+test('delivery: a closed PR is dated by when it was merged or closed, not by a later label or comment', async () => {
+  const stale = pr(42, { body: 'Different wording', state: 'closed', merged: true, draft: false, merged_at: '2026-05-01T10:00:00Z', closed_at: '2026-05-01T10:00:00Z', updated_at: '2026-09-30T10:00:00Z' })
+  const recent = pr(43, { body: 'Different wording', state: 'closed', merged: true, draft: false, merged_at: '2026-09-20T10:00:00Z', closed_at: '2026-09-20T10:00:00Z', updated_at: '2026-09-20T10:00:00Z' })
+  const { root, config } = fixture([ticket()], [stale, recent])
+  const jev = fakeJev(0.01, 0.01)
+  const r = await reconcileDelivery(root, config, { at: AT, apiKey: 'test', fetch: jev.fetch })
+  assert.equal(r.evaluated, 1, 'only the PR worked on inside the window is assessed')
+  assert.equal(r.pending, 0)
+  const referenced = fixture([ticket()], [{ ...stale, body: 'Implements ACM-1.' }])
+  await reconcileDelivery(referenced.root, referenced.config, { at: AT })
+  assert.equal(rows(referenced.root)[0].related_prs?.[0].number, 42, 'an explicit reference still links an old PR')
+})
+
+test('delivery: the queue takes the most recent work first', async () => {
+  const day = (n: number) => `2026-09-${String(n).padStart(2, '0')}T10:00:00Z`
+  const prs = Array.from({ length: 61 }, (_, n) => pr(100 + n, { body: 'Different wording', state: 'closed', merged: true, draft: false, merged_at: day(1 + (n % 28)), updated_at: day(28) }))
+  prs[7] = pr(107, { body: 'Different wording', state: 'closed', merged: true, draft: false, merged_at: '2026-08-01T10:00:00Z', updated_at: day(28) })
+  const { root, config } = fixture([ticket('ACM-1'), ticket('ACM-2'), ticket('ACM-3'), ticket('ACM-4')], prs)
+  const seen: number[] = []
+  const fetch = (async (_url: unknown, init: RequestInit) => {
+    const input = JSON.parse(String(init.body))
+    for (const s of input.state) seen.push(s.pr.number)
+    return new Response(JSON.stringify({ answers: Object.fromEntries(Object.keys(input.questions).map(key => [key, { noul: 0.01 }])) }))
+  }) as Fetch
+  const first = await reconcileDelivery(root, config, { at: AT, apiKey: 'test', fetch })
+  assert.equal(first.evaluated, 240)
+  assert.equal(first.pending, 4)
+  assert.ok(!seen.includes(107), 'the oldest PR waits for every ticket, whatever its rank')
+  seen.length = 0
+  await reconcileDelivery(root, config, { at: AT, apiKey: 'test', fetch })
+  assert.deepEqual(seen, [107, 107, 107, 107])
 })
