@@ -33,6 +33,7 @@ test('mcp: exposes the registered tools including read-only Load', async () => {
   const tools = (await s.client.listTools()).tools.map((t) => t.name).sort()
   assert.deepEqual(tools, [
     'lore_doc_add',
+    'lore_done',
     'lore_grep',
     'lore_load',
     'lore_project_item_add',
@@ -62,7 +63,7 @@ test('mcp: exposes the registered tools including read-only Load', async () => {
   assert.deepEqual([...MCP_TOOLS.map((t) => t.name)].sort(), tools)
   assert.deepEqual(
     MCP_TOOLS.filter((t) => !t.writes).map((t) => t.name),
-    ['lore_load', 'lore_grep', 'lore_read', 'lore_status', 'lore_request_triage', 'lore_recall', 'lore_sync_now', 'lore_source_list'],
+    ['lore_load', 'lore_grep', 'lore_read', 'lore_status', 'lore_done', 'lore_request_triage', 'lore_recall', 'lore_sync_now', 'lore_source_list'],
   )
   await s.close()
 })

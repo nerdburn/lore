@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir, userInfo } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { stringify as yamlStringify } from 'yaml'
+import { parse as yamlParse, stringify as yamlStringify } from 'yaml'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { readAudit } from '../src/audit.js'
@@ -144,7 +144,8 @@ test('work add: keys count up per prefix, history records who and why, audit lin
 
   const text = readFileSync(join(root, 'context/work/lore/ACM.yaml'), 'utf8')
   assert.match(text, /^# Lore work tracker \(ACM\)/)
-  assert.match(text, /^- key: ACM-1\n  title: Onboarding email sequence\n  status: todo\n  state: open\n  priority: P2/m)
+  assert.match(text, /^- \{"key":"ACM-1","title":"Onboarding email sequence","status":"todo","state":"open","priority":"P2",/m)
+  assert.deepEqual((yamlParse(text) as { key: string }[]).map((i) => i.key), ['ACM-1', 'ACM-2'], 'one ticket per line, and still a YAML table')
 
   await captureConsole(() => workMove(root, 'ACM-2', 'archived', { reason: 'duplicate' }, opts(root)))
   const c = await captureConsole(() => workAdd(root, { title: 'Third' }, opts(root)))
@@ -806,13 +807,14 @@ test('work: a write re-serializes only the tickets that changed and leaves the r
   writeWorkItems(root, 'ACM', Array.from({ length: 5 }, (_, n) => plainTicket(`ACM-${n + 1}`)) as never)
   const before = readFileSync(file, 'utf8')
   const items = readWorkItems(root, 'ACM')
-  assert.equal(before, before.split('\n').slice(0, 2).join('\n') + '\n' + yamlStringify(items, { aliasDuplicateObjects: false }), 'the file is exactly the table serialized whole')
+  assert.equal(before, before.split('\n').slice(0, 2).join('\n') + '\n' + items.map(({ history: _h, ...row }) => `- ${JSON.stringify(row)}\n`).join(''), 'the file is one line per ticket')
+  assert.deepEqual(yamlParse(before), items.map(({ history: _h, ...row }) => row), 'which any YAML reader takes as the same table')
   items[2].title = 'Changed'
   writeWorkItems(root, 'ACM', items)
   const after = readFileSync(file, 'utf8')
   const cut = (text: string) => text.split(/^(?=- )/m)
   assert.deepEqual(cut(after).filter((_, n) => n !== 3), cut(before).filter((_, n) => n !== 3))
-  assert.match(cut(after)[3], /title: Changed/)
+  assert.match(cut(after)[3], /"title":"Changed"/)
   assert.deepEqual(readWorkItems(root, 'ACM').map(i => i.title), ['Ticket ACM-1', 'Ticket ACM-2', 'Changed', 'Ticket ACM-4', 'Ticket ACM-5'])
   // Rank is file order: moving a ticket moves its text, unchanged.
   const moved = readWorkItems(root, 'ACM')

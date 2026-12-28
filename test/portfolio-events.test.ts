@@ -91,6 +91,9 @@ test('hosted portfolio delivers paged, resumable P1 blocker events and rechecks 
     assert.deepEqual(bounded.events, [])
     const result = await rpc('tools/call', { name: 'lore_portfolio_work', arguments: { priority: 'P1' } })
     assert.deepEqual(JSON.parse(result.content[0].text).tickets.map((t: any) => t.key), ['A-2'])
+    const done = await rpc('tools/call', { name: 'lore_portfolio_done', arguments: {} })
+    assert.match(done.content[0].text, /1 ticket done, 0 PRs merged across 1 project\n\n\*\*acme\*\* — 1 ticket done\n- first \(A-1\)\n\nNothing recorded: acme\.$/)
+    assert.equal((await rpc('tools/call', { name: 'lore_portfolio_done', arguments: { from: '2026-02-01', to: '2026-01-01' } })).isError, true)
     git(src, 'push', join(repos, 'beta.git'), 'main')
     const query = async (offset: number) => {
       const response = await rpc('tools/call', { name: 'lore_portfolio_work', arguments: { priority: 'P1', limit: 1, offset } })
