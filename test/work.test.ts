@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir, userInfo } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -144,8 +144,9 @@ test('work add: keys count up per prefix, history records who and why, audit lin
 
   const text = readFileSync(join(root, 'context/work/lore/ACM.yaml'), 'utf8')
   assert.match(text, /^# Lore work tracker \(ACM\)/)
-  assert.match(text, /^- \{"key":"ACM-1","title":"Onboarding email sequence","status":"todo","state":"open","priority":"P2",/m)
-  assert.deepEqual((yamlParse(text) as { key: string }[]).map((i) => i.key), ['ACM-1', 'ACM-2'], 'one ticket per line, and still a YAML table')
+  assert.deepEqual(yamlParse(text), ['ACM-1', 'ACM-2'], 'the rank: one key per line')
+  const first = JSON.parse(readFileSync(join(root, 'context/work/lore/ACM.tickets/ACM-1.json'), 'utf8'))
+  assert.deepEqual([first.key, first.title, first.status, first.priority, first.history], ['ACM-1', 'Onboarding email sequence', 'todo', 'P2', undefined], 'a ticket is its own file, without its history')
 
   await captureConsole(() => workMove(root, 'ACM-2', 'archived', { reason: 'duplicate' }, opts(root)))
   const c = await captureConsole(() => workAdd(root, { title: 'Third' }, opts(root)))
@@ -801,26 +802,55 @@ const plainTicket = (key: string, extra: Record<string, unknown> = {}) => ({
   history: [{ at: '2026-08-01T00:00:00.000Z', by: 'pat', via: 'cli', change: { created: true }, reason: 'because:\n- reasons' }], ...extra,
 })
 
-test('work: a write re-serializes only the tickets that changed and leaves the rest of the file byte for byte', () => {
+test('work: a write stores only the tickets that changed, and a rank move stores only the rank', () => {
   const root = mkdtempSync(join(tmpdir(), 'lore-work-inc-'))
-  const file = join(root, 'context/work/lore/ACM.yaml')
+  const rank = join(root, 'context/work/lore/ACM.yaml')
+  const dir = join(root, 'context/work/lore/ACM.tickets')
+  const stamps = () => Object.fromEntries([rank, ...readdirSync(dir).sort().map((f) => join(dir, f))].map((f) => [f.slice(root.length + 1), `${statSync(f).ino}:${statSync(f).mtimeMs}`]))
+  const changed = (before: Record<string, string>, after: Record<string, string>) => Object.keys(after).filter((f) => after[f] !== before[f])
   writeWorkItems(root, 'ACM', Array.from({ length: 5 }, (_, n) => plainTicket(`ACM-${n + 1}`)) as never)
-  const before = readFileSync(file, 'utf8')
+  assert.deepEqual(readdirSync(dir).sort(), ['ACM-1.json', 'ACM-2.json', 'ACM-3.json', 'ACM-4.json', 'ACM-5.json'])
+  assert.deepEqual(yamlParse(readFileSync(rank, 'utf8')), ['ACM-1', 'ACM-2', 'ACM-3', 'ACM-4', 'ACM-5'])
   const items = readWorkItems(root, 'ACM')
-  assert.equal(before, before.split('\n').slice(0, 2).join('\n') + '\n' + items.map(({ history: _h, ...row }) => `- ${JSON.stringify(row)}\n`).join(''), 'the file is one line per ticket')
-  assert.deepEqual(yamlParse(before), items.map(({ history: _h, ...row }) => row), 'which any YAML reader takes as the same table')
+  assert.deepEqual(JSON.parse(readFileSync(join(dir, 'ACM-3.json'), 'utf8')), (({ history: _h, ...row }) => row)(items[2]))
+  let before = stamps()
+  writeWorkItems(root, 'ACM', items)
+  assert.deepEqual(changed(before, stamps()), [], 'writing what was read touches nothing')
   items[2].title = 'Changed'
   writeWorkItems(root, 'ACM', items)
-  const after = readFileSync(file, 'utf8')
-  const cut = (text: string) => text.split(/^(?=- )/m)
-  assert.deepEqual(cut(after).filter((_, n) => n !== 3), cut(before).filter((_, n) => n !== 3))
-  assert.match(cut(after)[3], /"title":"Changed"/)
+  assert.deepEqual(changed(before, stamps()), ['context/work/lore/ACM.tickets/ACM-3.json'])
   assert.deepEqual(readWorkItems(root, 'ACM').map(i => i.title), ['Ticket ACM-1', 'Ticket ACM-2', 'Changed', 'Ticket ACM-4', 'Ticket ACM-5'])
-  // Rank is file order: moving a ticket moves its text, unchanged.
+  // Rank is the order of the keys: moving a ticket rewrites that list and no ticket.
+  before = stamps()
   const moved = readWorkItems(root, 'ACM')
   moved.unshift(moved.pop()!)
   writeWorkItems(root, 'ACM', moved)
-  assert.deepEqual(cut(readFileSync(file, 'utf8')).slice(1), [cut(after)[5], ...cut(after).slice(1, 5)])
+  assert.deepEqual(changed(before, stamps()), ['context/work/lore/ACM.yaml'])
+  assert.deepEqual(readWorkItems(root, 'ACM').map(i => i.key), ['ACM-5', 'ACM-1', 'ACM-2', 'ACM-3', 'ACM-4'])
+})
+
+test('work: a rank that names a ticket with no file stops the read; a ticket file the rank does not list is still a ticket', () => {
+  const root = mkdtempSync(join(tmpdir(), 'lore-work-inc-'))
+  writeWorkItems(root, 'ACM', [plainTicket('ACM-1'), plainTicket('ACM-2')] as never)
+  const rank = join(root, 'context/work/lore/ACM.yaml')
+  // Two clones each added a ticket and Git kept both files but one side's rank.
+  writeFileSync(join(root, 'context/work/lore/ACM.tickets/ACM-10.json'), JSON.stringify({ key: 'ACM-10', title: 'Late', status: 'todo' }))
+  writeFileSync(join(root, 'context/work/lore/ACM.tickets/ACM-3.json'), JSON.stringify({ key: 'ACM-3', title: 'Other', status: 'done' }))
+  assert.deepEqual(readWorkItems(root, 'ACM').map(i => [i.key, i.state]), [['ACM-1', 'open'], ['ACM-2', 'open'], ['ACM-3', 'closed'], ['ACM-10', 'open']])
+  writeWorkItems(root, 'ACM', readWorkItems(root, 'ACM'))
+  assert.deepEqual(yamlParse(readFileSync(rank, 'utf8')), ['ACM-1', 'ACM-2', 'ACM-3', 'ACM-10'])
+  writeFileSync(rank, readFileSync(rank, 'utf8') + '- ACM-99\n')
+  assert.throws(() => readWorkItems(root, 'ACM'), /ACM-99 is ranked but has no ticket file; refusing to discard/)
+  writeFileSync(rank, '# header only: a cut-off file\n')
+  assert.throws(() => readWorkItems(root, 'ACM'), /Invalid work tracker/)
+  // A lore from before ticket files reads the rank as a table with no tickets in it, and stops.
+  writeWorkItems(mkdtempSync(join(tmpdir(), 'lore-work-inc-')), 'ACM', [plainTicket('ACM-1')] as never)
+  const rows = yamlParse('- ACM-1\n- ACM-2\n') as unknown[]
+  assert.ok(rows.every((row) => typeof row === 'string'), 'which its check for a key and title rejects')
+  // A file named for one ticket that holds another is not trusted.
+  writeFileSync(rank, '- ACM-1\n- ACM-2\n- ACM-3\n- ACM-10\n')
+  writeFileSync(join(root, 'context/work/lore/ACM.tickets/ACM-2.json'), JSON.stringify({ key: 'ACM-1', title: 'Copy', status: 'todo' }))
+  assert.throws(() => readWorkItems(root, 'ACM'), /ACM-2\.json: it holds ACM-1/)
 })
 
 test('work: a table in any other valid layout still reads, and is stored entry by entry on the next write', () => {

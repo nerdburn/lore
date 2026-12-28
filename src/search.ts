@@ -35,26 +35,42 @@ export function grepContext(root: string, pattern: string, opts: GrepOptions = {
   for (const file of walk(join(root, 'context'))) {
     const rel = relative(root, file)
     if (opts.path && !rel.toLowerCase().includes(opts.path.toLowerCase())) continue
-    const lines = readFileSync(file, 'utf8').split('\n').map(HISTORY_LOG.test(rel) ? historyLine : (line) => line)
-    const tickets = TRACKER_TABLE.test(rel)
-    for (let i = 0; i < lines.length; i++) {
-      // A ticket is one line of the table; a hit is reported as the part of the ticket that matched.
-      for (const text of tickets && lines[i].startsWith('- {') ? ticketLines(lines[i]) : [lines[i]]) {
-        if (!re.test(text)) continue
-        matches.push({ file: rel, line: i + 1, text: text.trim() })
-        if (matches.length >= limit) return matches
-      }
+    for (const { line, text } of searchLines(rel, readFileSync(file, 'utf8'))) {
+      if (!re.test(text)) continue
+      matches.push({ file: rel, line, text: text.trim() })
+      if (matches.length >= limit) return matches
     }
   }
   return matches
 }
 
 const TRACKER_TABLE = /^context\/work\/lore\/[^/]+\.ya?ml$/
+const TICKET_FILE = /^context\/work\/lore\/[^/]+\.tickets\/[^/]+\.json$/
 
-/** A ticket stored as one line, as the lines a person would read: its heading, then each field and each line of its description. */
-function ticketLines(line: string): string[] {
+/**
+ * A file as the lines a search is run over, each with the line of the file it
+ * came from. Most files are their own lines. A ticket is stored as JSON and
+ * read as what a person would see; a tracker's rank file only lists keys, so
+ * it is never a hit.
+ */
+export function searchLines(rel: string, content: string): { line: number; text: string }[] {
+  if (TICKET_FILE.test(rel)) return ticketLines(content, content).map((text) => ({ line: 1, text }))
+  const lines = content.split('\n')
+  if (HISTORY_LOG.test(rel)) return lines.map((l, i) => ({ line: i + 1, text: historyLine(l) }))
+  if (!TRACKER_TABLE.test(rel)) return lines.map((text, i) => ({ line: i + 1, text }))
+  // A table from before tickets had files holds one ticket per line.
+  return lines.flatMap((l, i) => (l.startsWith('- {') ? ticketLines(l.slice(2), l) : l.startsWith('- ') && !l.includes(':') ? [] : [l]).map((text) => ({ line: i + 1, text })))
+}
+
+/** Whether search reads this file under context/. */
+export function searchable(rel: string): boolean {
+  return /\.(md|ya?ml)$/.test(rel) || HISTORY_LOG.test(rel) || TICKET_FILE.test(rel)
+}
+
+/** A ticket's JSON as the lines a person would read: its heading, then each field and each line of its description. */
+function ticketLines(json: string, fallback: string): string[] {
   try {
-    const t = JSON.parse(line.slice(2)) as Record<string, unknown> & { key: string; description?: string; related_prs?: { title: string; url: string; status: string }[] }
+    const t = JSON.parse(json) as Record<string, unknown> & { key: string; description?: string; related_prs?: { title: string; url: string; status: string }[] }
     const out = [`${t.key} [${t.status}]${t.priority ? ` ${t.priority}` : ''} ${t.title}`]
     for (const l of String(t.description ?? '').split('\n')) if (l.trim()) out.push(`${t.key} description: ${l}`)
     for (const [field, value] of Object.entries(t)) {
@@ -65,7 +81,7 @@ function ticketLines(line: string): string[] {
     for (const pr of t.related_prs ?? []) out.push(`${t.key} pull request (${pr.status}): ${pr.title} ${pr.url}`)
     return out
   } catch {
-    return [line]
+    return fallback.split('\n')
   }
 }
 
@@ -92,6 +108,6 @@ function* walk(dir: string): Generator<string> {
   for (const entry of entries.sort()) {
     const path = join(dir, entry)
     if (statSync(path).isDirectory()) yield* walk(path)
-    else if (/\.(md|ya?ml)$/.test(entry) || (entry.endsWith('.jsonl') && /\.history(\/\d{4}-\d\d)?$/.test(dir))) yield path
+    else if (/\.(md|ya?ml)$/.test(entry) || (entry.endsWith('.jsonl') && /\.history(\/\d{4}-\d\d(\/\d\d)?)?$/.test(dir)) || (entry.endsWith('.json') && dir.endsWith('.tickets'))) yield path
   }
 }

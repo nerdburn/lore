@@ -7,7 +7,7 @@ import { loadState, updateState, type ProjectConflict } from './state.js'
 import { writeDocs } from './streams.js'
 import { scrub } from './scrub.js'
 import { tryLock } from './lock.js'
-import { applyChange, readWorkItems, workFile, workPrefix, writeWorkItems, type ChangeMeta, type LoreWorkItem, type ProjectItemRef } from './work.js'
+import { applyChange, readWorkItems, workPrefix, workStamp, writeWorkItems, type ChangeMeta, type LoreWorkItem, type ProjectItemRef } from './work.js'
 
 export function bodyHash(body: string): string {
   return createHash('sha256').update(body.replace(/\r\n?/g, '\n').split('\n').map(l => l.trimEnd()).join('\n').replace(/\n{3,}/g, '\n\n').replace(/^\n+|\n+$/g, '')).digest('hex')
@@ -56,8 +56,7 @@ export async function reconcileProject(
 ): Promise<void> {
   const prefix = workPrefix(config)
   const items = readWorkItems(root, prefix)
-  const path = join(root, workFile(prefix))
-  const contents = () => existsSync(path) ? readFileSync(path, 'utf8') : ''
+  const contents = () => workStamp(root, prefix)
   let expected = contents()
   let saved = JSON.stringify(items)
   const persist = () => {

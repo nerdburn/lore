@@ -364,7 +364,7 @@ test('delivery: entries stored as before-and-after lists read as the same change
   assert.deepEqual(read.history[1].change, { status: ['todo', 'in_progress'] }, 'other history is untouched')
   assert.deepEqual(read.related_prs, after, 'the current links are untouched')
   writeWorkItems(root, 'ACM', [read])
-  const stored = readFileSync(join(root, `context/work/lore/ACM.history/${AT.slice(0, 7)}/${AT.slice(8, 10)}.jsonl`), 'utf8')
+  const stored = readFileSync(join(root, `context/work/lore/ACM.history/${AT.slice(0, 7)}/${AT.slice(8, 10)}/${AT.slice(11, 13)}.jsonl`), 'utf8')
   assert.ok(stored.includes('"removed":') && !stored.includes('"related_prs":[['), 'the stored form is the delta')
   assert.ok(!/^\s+history:/m.test(readFileSync(join(root, 'context/work/lore/ACM.yaml'), 'utf8')), 'and the table no longer carries history')
   assert.deepEqual(rows(root), [read])

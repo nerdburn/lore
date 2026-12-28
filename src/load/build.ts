@@ -1,6 +1,6 @@
 import { configSchema } from '../config.js'
 import { parseStreamFile } from '../comments.js'
-import { parseWorkItems, type LoreWorkItem, type WorkHistoryEntry } from '../work.js'
+import { parseTicketFile, parseWorkItems, type LoreWorkItem, type WorkHistoryEntry } from '../work.js'
 import { parse as parseYaml } from 'yaml'
 import { actorResolver } from './actors.js'
 import { digest, readLoadInputs, type LoadInputs } from './inputs.js'
@@ -94,7 +94,9 @@ export function buildLoad(root: string, input: LoadInputs = readLoadInputs(root)
       const log = `${path.slice(0, -'.yaml'.length)}.history/`
       const history = [...input.files].filter(([p]) => p.startsWith(log) && p.endsWith('.jsonl')).sort(([a], [b]) => a.localeCompare(b))
         .map(([, text]) => (text.endsWith('\n') || text === '' ? text : text + '\n')).join('')
-      for (const item of parseWorkItems(raw, history)) {
+      const dir = `${path.slice(0, -'.yaml'.length)}.tickets/`
+      const tickets = [...input.files].filter(([p]) => p.startsWith(dir) && p.endsWith('.json')).map(([p, text]) => parseTicketFile(text, p))
+      for (const item of parseWorkItems(raw, history, tickets)) {
         const completion = firstCompletion(item)
         if (completion) {
           const at = instant(completion.at)

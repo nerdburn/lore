@@ -44,7 +44,7 @@ export function readLoadInputs(root: string): LoadInputs {
       if (!existsSync(path)) return
       for (const e of readdirSync(path, { withFileTypes: true })) {
         if (e.isDirectory()) visit(join(path, e.name))
-        else if (e.isFile() && /\.(md|yaml|jsonl)$/.test(e.name)) files.set(relative(root, join(path, e.name)), readFileSync(join(path, e.name), 'utf8'))
+        else if (e.isFile() && /\.(json|jsonl|md|yaml)$/.test(e.name)) files.set(relative(root, join(path, e.name)), readFileSync(join(path, e.name), 'utf8'))
       }
     }
     for (const path of paths) {

@@ -33,14 +33,16 @@ confirmed facts.
 ### Work tracking — superseded 2026-09-15
 
 **Shipped differently from what follows:** lore is the work tracker of
-record for every project (`context/work/lore/<PREFIX>.yaml`). Jira and
-GitHub Issues are inputs, mirrored into that table on sync; the fold
+record for every project, under `context/work/lore/`. Jira and
+GitHub Issues are inputs, mirrored into it on sync; the fold
 reviews tickets against the conversation and may move them with high
 confidence and a cited source; people and agents move them through
-`lore work` / `lore_work_*`; every change is in the ticket's history,
-kept beside the table as an append-only log, one file per day
-(`context/work/lore/<PREFIX>.history/YYYY-MM/DD.jsonl`). The table holds
-current state only, one ticket per line (JSON, which is YAML). The
+`lore work` / `lore_work_*`; every change is in the ticket's history.
+Each ticket is its own file (`<PREFIX>.tickets/<KEY>.json`, current state
+only); `<PREFIX>.yaml` is the rank, one key per line; history is an
+append-only log, one file per hour
+(`<PREFIX>.history/YYYY-MM/DD/HH.jsonl`). A lore older than 0.5.18 cannot
+read ticket files and stops with an error rather than writing. The
 external tables below remain as snapshots of what the tracker says.
 `lore work push` writes lore's state to Jira (transitions + issue creation, explicit only); GitHub write-back is the open item. The
 original design, kept for context:

@@ -1,12 +1,12 @@
 import { execFileSync } from 'node:child_process'
-import { historyDir, parseHistorySegment, parseWorkItems, WORK_DIR, workFile, type HistorySegment, type LoreWorkItem } from './work.js'
+import { historyDir, parseHistorySegment, parseTicketFile, parseWorkItems, ticketsDir, WORK_DIR, workFile, type HistorySegment, type LoreWorkItem, type TicketFile } from './work.js'
 
 /**
  * Reading the tracker out of Git rather than a working tree: the board and
  * the hosted MCP serve from bare repositories, and a push that lost a race
- * compares three commits. A tracker is a table and its history log, so the
- * thing that names one exact state of it is the Git tree of the directory
- * holding both.
+ * compares three commits. A tracker is a rank file, a file per ticket and a
+ * history log, so the thing that names one exact state of it is the Git tree
+ * of the directory holding them.
  */
 
 const MAX = 256 * 1024 * 1024
@@ -19,9 +19,9 @@ export function trackerOid(repo: string, prefix: string, rev = 'HEAD'): string |
   return run(repo, ['rev-parse', '--verify', `${rev}:${WORK_DIR}`]).toString().trim()
 }
 
-// Parsed log files by Git id. A day's file never changes once the day is over, so a
-// tracker read after one ticket move parses that day's file and nothing else.
-const SEGMENTS = new Map<string, { segment: HistorySegment; bytes: number }>()
+// Parsed ticket and log files by Git id. A move changes one ticket's file and adds to
+// one day's log, so a tracker read after it parses those two files and nothing else.
+const SEGMENTS = new Map<string, { segment?: HistorySegment; ticket?: TicketFile; bytes: number }>()
 const SEGMENTS_MAX_BYTES = 96 * 1024 * 1024
 let segmentBytes = 0
 
@@ -30,13 +30,16 @@ let segmentBytes = 0
  * may also be the table's own blob, which is what named a tracker before
  * history had its own files; cursors handed out then still resolve.
  */
-function trackerParts(repo: string, oid: string, prefix: string): { table: string; history: HistorySegment[] } | null {
-  if (run(repo, ['cat-file', '-t', oid]).toString().trim() === 'blob') return { table: run(repo, ['cat-file', 'blob', oid]).toString(), history: [] }
+function trackerParts(repo: string, oid: string, prefix: string): { table: string; history: HistorySegment[]; tickets: TicketFile[] } | null {
+  if (run(repo, ['cat-file', '-t', oid]).toString().trim() === 'blob') return { table: run(repo, ['cat-file', 'blob', oid]).toString(), history: [], tickets: [] }
   const table = workFile(prefix).slice(WORK_DIR.length + 1)
   const log = historyDir(prefix).slice(WORK_DIR.length + 1) + '/'
+  const files = ticketsDir(prefix).slice(WORK_DIR.length + 1) + '/'
+  const isLog = (path: string) => path.startsWith(log) && path.endsWith('.jsonl')
+  const isTicket = (path: string) => path.startsWith(files) && path.endsWith('.json')
   const entries = run(repo, ['ls-tree', '-rz', oid]).toString().split('\0').filter(Boolean)
     .map((line) => { const [meta, path] = line.split('\t'); const [, type, id] = meta.split(' '); return { type, id, path } })
-    .filter((e) => e.type === 'blob' && (e.path === table || (e.path.startsWith(log) && e.path.endsWith('.jsonl'))))
+    .filter((e) => e.type === 'blob' && (e.path === table || isLog(e.path) || isTicket(e.path)))
     .sort((a, b) => a.path.localeCompare(b.path))
   if (!entries.some((e) => e.path === table)) return null
   const wanted = entries.filter((e) => e.path === table || !SEGMENTS.has(e.id))
@@ -51,23 +54,24 @@ function trackerParts(repo: string, oid: string, prefix: string): { table: strin
     const text = output.subarray(end + 1, end + 1 + length).toString()
     if (e.path === table) tableText = text
     else {
-      SEGMENTS.set(e.id, { segment: parseHistorySegment(text, e.path), bytes: length })
+      SEGMENTS.set(e.id, isLog(e.path) ? { segment: parseHistorySegment(text, e.path), bytes: length } : { ticket: parseTicketFile(text, e.path), bytes: length })
       segmentBytes += length
     }
     offset = end + length + 2
   }
-  const history = entries.filter((e) => e.path !== table).map((e) => SEGMENTS.get(e.id)!.segment)
+  const history = entries.filter((e) => isLog(e.path)).map((e) => SEGMENTS.get(e.id)!.segment!)
+  const tickets = entries.filter((e) => isTicket(e.path)).map((e) => SEGMENTS.get(e.id)!.ticket!)
   while (segmentBytes > SEGMENTS_MAX_BYTES) {
     const oldest = SEGMENTS.keys().next().value!
     segmentBytes -= SEGMENTS.get(oldest)!.bytes
     SEGMENTS.delete(oldest)
   }
-  return { table: tableText, history }
+  return { table: tableText, history, tickets }
 }
 
 export function trackerItems(repo: string, oid: string, prefix: string): LoreWorkItem[] {
   const parts = trackerParts(repo, oid, prefix)
-  return parts ? parseWorkItems(parts.table, parts.history) : []
+  return parts ? parseWorkItems(parts.table, parts.history, parts.tickets) : []
 }
 
 /** The tracker as committed at `rev`; no table there is no tickets. */

@@ -572,7 +572,7 @@ test('board assignees: a photo-only profile reuses a known contact and canonical
   const patched = await api('/p/lore-identity-board/items/ID-2', { method: 'PATCH', cookie, body: { assignee: member } })
   assert.equal(patched.status, 200, JSON.stringify(patched.body))
   assert.equal(patched.body.item.assignee, 'Cory Schadt')
-  const stored = parse(git(bare, 'show', 'HEAD:context/work/lore/ID.yaml').replace(/^(#.*\n)+/, ''))
+  const stored = committedWorkItems(bare, 'ID') as any[]
   assert.equal(stored.find((i: any) => i.key === 'ID-2').assignee, 'Cory Schadt')
   const after = await api('/p/lore-identity-board', { cookie })
   assert.deepEqual(after.body.assignees, ['Cory Schadt'])
@@ -720,7 +720,7 @@ test('automatic Jev links leave intake and remain visible in the original reques
     return Response.json({ answers: Object.fromEntries(state.tickets.map((t: { title: string }, i: number) =>
       ['ticket_' + i, { noul: t.title === 'Checkout copy' ? 0.98 : 0.01 }])) })
   } })
-  git(clone, 'add', COVERAGE_FILE, 'context/work/lore/ACM.yaml', 'context/audit.jsonl')
+  git(clone, 'add', COVERAGE_FILE, 'context/work/lore', 'context/audit.jsonl')
   git(clone, '-c', 'user.name=t', '-c', 'user.email=t@x', 'commit', '--quiet', '-m', 'save coverage')
   git(clone, 'push', '--quiet', 'origin', 'main')
   const cookie = await signIn('covered@viewers.io')
@@ -775,7 +775,7 @@ test('request intake hides handled asks, keeps uncertain matches, and lets membe
   const history = (await api(path, { cookie: viewer })).body.requests
   assert.equal(history.length, requests.length)
   assert.equal(history.find((r: { id: string }) => r.id === 'unlinked').ticket, 'ACM-3')
-  const items = parse(git(bare, 'show', 'HEAD:context/work/lore/ACM.yaml'))
+  const items = committedWorkItems(bare, 'ACM') as any[]
   assert.deepEqual(items.map((i: { key: string }) => i.key), ['ACM-1', 'ACM-2', 'ACM-3'])
   assert.deepEqual(items[2].linked_requests, ['unlinked', 'second'])
   assert.equal(items[2].request, 'promoted')

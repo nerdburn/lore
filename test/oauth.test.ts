@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { committedWorkItems } from '../src/work-git.js'
 import { createHash, randomBytes } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -166,8 +167,8 @@ test('oauth: a member signs in on the board, approves, and gets every tool; writ
   assert.ok(tools.includes('lore_work_add') && tools.includes('lore_grep'))
   const added = await client.callTool({ name: 'lore_work_add', arguments: { title: 'From my laptop', reason: 'testing oauth' } })
   assert.ok(!added.isError, JSON.stringify(added))
-  const tracker = git(join(bares, 'lore-acme.git'), 'show', `HEAD:context/work/lore/ACM.history/${new Date().toISOString().slice(0, 7)}/${new Date().toISOString().slice(8, 10)}.jsonl`)
-  assert.match(tracker, /"by":"jane@acme\.com"/)
+  const added_ = committedWorkItems(join(bares, 'lore-acme.git'), 'ACM').find((i) => i.title === 'From my laptop')
+  assert.equal(added_?.history[0].by, 'jane@acme.com')
   await client.close()
 
   // Bound to lore-acme: it opens nothing else.
