@@ -31,18 +31,26 @@ function fixture(items = [ticket()], prs = [pr()]) {
   return { root, config: loadConfig(root) }
 }
 const rows = (root: string) => readWorkItems(root, 'ACM')
-function fakeJev(related = 0.95, coverage = 0.2, onCall?: () => void) {
+/** Answers both questions lore asks: the screen (one ticket, many PRs) and the full judgment. `calls` counts full judgments only. */
+function fakeJev(related = 0.95, coverage = 0.2, onCall?: () => void, screen = 0.9) {
   let calls = 0
+  let screens = 0
+  const screened: number[] = []
   const fetch = (async (_url: unknown, init: RequestInit) => {
+    const input = JSON.parse(String(init.body))
+    if (!Array.isArray(input.state)) {
+      screens++
+      assert.ok(input.state.ticket.title)
+      for (const q of Object.values(input.questions) as { instructions: { pull_request: { number: number } } }[]) screened.push(q.instructions.pull_request.number)
+      return new Response(JSON.stringify({ answers: Object.fromEntries(Object.keys(input.questions).map(key => [key, { noul: screen }])) }))
+    }
     calls++
     onCall?.()
-    const input = JSON.parse(String(init.body))
-    assert.ok(Array.isArray(input.state))
     assert.ok(input.state[0].ticket.description)
     return new Response(JSON.stringify({ answers: Object.fromEntries(Object.keys(input.questions).map(key =>
       [key, { noul: key.startsWith('related') ? related : coverage }])) }))
   }) as Fetch
-  return { fetch, get calls() { return calls } }
+  return { fetch, screened, get calls() { return calls }, get screens() { return screens } }
 }
 
 test('delivery: references are bounded and issue numbers are repository-scoped', () => {
@@ -401,8 +409,8 @@ test('delivery: the queue takes the most recent work first', async () => {
   const seen: number[] = []
   const fetch = (async (_url: unknown, init: RequestInit) => {
     const input = JSON.parse(String(init.body))
-    for (const s of input.state) seen.push(s.pr.number)
-    return new Response(JSON.stringify({ answers: Object.fromEntries(Object.keys(input.questions).map(key => [key, { noul: 0.01 }])) }))
+    if (Array.isArray(input.state)) for (const s of input.state) seen.push(s.pr.number)
+    return new Response(JSON.stringify({ answers: Object.fromEntries(Object.keys(input.questions).map(key => [key, { noul: Array.isArray(input.state) ? 0.01 : 0.9 }])) }))
   }) as Fetch
   const first = await reconcileDelivery(root, config, { at: AT, apiKey: 'test', fetch })
   assert.equal(first.evaluated, 240)
@@ -411,4 +419,92 @@ test('delivery: the queue takes the most recent work first', async () => {
   seen.length = 0
   await reconcileDelivery(root, config, { at: AT, apiKey: 'test', fetch })
   assert.deepEqual(seen, [107, 107, 107, 107])
+})
+
+test('delivery: a pair the screen rules out is never given the full judgment, and is not screened again', async () => {
+  const prs = [pr(42, { body: 'Different wording' }), pr(43, { title: 'Rotate the logging keys', body: 'Infrastructure only.' })]
+  const { root, config } = fixture([ticket()], prs)
+  const jev = fakeJev(0.95, 0.2, undefined, 0.02)
+  const first = await reconcileDelivery(root, config, { at: AT, apiKey: 'test', fetch: jev.fetch })
+  assert.deepEqual([first.screened, first.evaluated, first.pending], [2, 0, 0])
+  assert.equal(jev.screens, 1, 'one request holds every PR for the ticket')
+  assert.equal(rows(root)[0].related_prs, undefined)
+  const second = await reconcileDelivery(root, config, { at: AT, apiKey: 'test', fetch: jev.fetch })
+  assert.deepEqual([second.screened, second.evaluated, jev.screens, jev.calls], [0, 0, 1, 0])
+
+  // A merge changes what the full judgment reads, not what the screen reads.
+  writeFileSync(join(root, 'context/work/github/acme__web.yaml'), stringify([{ ...prs[0], state: 'closed', merged: true, draft: false, merged_at: '2026-09-30T10:00:00Z' }, prs[1]]))
+  const merged = await reconcileDelivery(root, config, { at: AT, apiKey: 'test', fetch: jev.fetch })
+  assert.deepEqual([merged.screened, merged.evaluated, jev.screens], [0, 0, 1])
+
+  // A new title is new evidence for the screen.
+  writeFileSync(join(root, 'context/work/github/acme__web.yaml'), stringify([prs[0], { ...prs[1], title: 'Account recovery emails' }]))
+  const retitled = await reconcileDelivery(root, config, { at: AT, apiKey: 'test', fetch: jev.fetch })
+  assert.equal(retitled.screened, 1)
+  assert.deepEqual(jev.screened.slice(-1), [43])
+})
+
+test('delivery: only pairs the screen leaves plausible reach the full judgment', async () => {
+  const { root, config } = fixture([ticket()], [pr(42, { body: 'Different wording' }), pr(43, { title: 'Rotate the logging keys', body: 'Infrastructure only.' })])
+  const judged: number[] = []
+  const fetch = (async (_url: unknown, init: RequestInit) => {
+    const input = JSON.parse(String(init.body))
+    if (Array.isArray(input.state)) {
+      for (const s of input.state) judged.push(s.pr.number)
+      return new Response(JSON.stringify({ answers: Object.fromEntries(Object.keys(input.questions).map(key => [key, { noul: key.startsWith('related') ? 0.95 : 0.2 }])) }))
+    }
+    const numbers = (Object.values(input.questions) as { instructions: { pull_request: { number: number; description_start: string } } }[]).map(q => q.instructions.pull_request.number)
+    return new Response(JSON.stringify({ answers: Object.fromEntries(numbers.map((n, i) => [`screen_${i}`, { noul: n === 42 ? 0.6 : 0.03 }])) }))
+  }) as Fetch
+  const result = await reconcileDelivery(root, config, { at: AT, apiKey: 'test', fetch })
+  assert.deepEqual([result.screened, result.evaluated, result.pending], [2, 1, 0])
+  assert.deepEqual(judged, [42])
+  assert.deepEqual(rows(root)[0].related_prs?.map(p => p.number), [42])
+})
+
+test('delivery: a PR that names the ticket, or is already linked, skips the screen', async () => {
+  const { root, config } = fixture([ticket()], [pr(42), pr(43, { body: 'Different wording' })])
+  const jev = fakeJev(0.95, 0.2, undefined, 0.02)
+  await reconcileDelivery(root, config, { at: AT, apiKey: 'test', fetch: jev.fetch })
+  assert.deepEqual(jev.screened, [43], 'the PR that references ACM-1 is not screened')
+  assert.equal(jev.calls, 1, 'and is judged in full')
+  assert.deepEqual(rows(root)[0].related_prs?.map(p => p.number), [42])
+
+  // The linked PR changes: it is judged again without a screen, though the screen would have ruled it out.
+  writeFileSync(join(root, 'context/work/github/acme__web.yaml'), stringify([pr(42, { body: 'Implements ACM-1 backend and the email.' }), pr(43, { body: 'Different wording' })]))
+  await reconcileDelivery(root, config, { at: AT, apiKey: 'test', fetch: jev.fetch })
+  assert.deepEqual([jev.calls, jev.screens], [2, 1])
+})
+
+test('delivery: the screen is bounded in a run and carries on in the next; a failed request caches nothing', async () => {
+  const { root, config } = fixture(Array.from({ length: 301 }, (_, n) => ticket(`ACM-${n + 1}`)), [pr(42, { body: 'Different wording' })])
+  const jev = fakeJev(0.01, 0.01, undefined, 0.02)
+  const first = await reconcileDelivery(root, config, { at: AT, apiKey: 'test', fetch: jev.fetch })
+  assert.deepEqual([first.screened, first.evaluated, first.pending], [300, 0, 1])
+  const second = await reconcileDelivery(root, config, { at: AT, apiKey: 'test', fetch: jev.fetch })
+  assert.deepEqual([second.screened, second.pending], [1, 0])
+
+  const other = fixture([ticket()], [pr(42, { body: 'Different wording' })])
+  const lines: string[] = []
+  const down = (async () => new Response('unavailable', { status: 529 })) as Fetch
+  const failed = await reconcileDelivery(other.root, other.config, { at: AT, apiKey: 'test', fetch: down, log: line => lines.push(line) })
+  assert.deepEqual([failed.screened, failed.evaluated, failed.pending], [0, 0, 1])
+  assert.equal(lines.filter(line => /Jev unavailable/.test(line)).length, 1, 'one failure is reported once, and the full judgment is not attempted')
+  const up = fakeJev()
+  const recovered = await reconcileDelivery(other.root, other.config, { at: AT, apiKey: 'test', fetch: up.fetch })
+  assert.deepEqual([recovered.screened, recovered.evaluated], [1, 1])
+})
+
+test('delivery: the screen asks about forty PRs a request, each ticket on its own', async () => {
+  const prs = Array.from({ length: 45 }, (_, n) => pr(100 + n, { body: 'Different wording' }))
+  const { root, config } = fixture([ticket('ACM-1'), ticket('ACM-2')], prs)
+  const sizes: [string, number][] = []
+  const fetch = (async (_url: unknown, init: RequestInit) => {
+    const input = JSON.parse(String(init.body))
+    sizes.push([input.state.ticket.key, Object.keys(input.questions).length])
+    return new Response(JSON.stringify({ answers: Object.fromEntries(Object.keys(input.questions).map(key => [key, { noul: 0.01 }])) }))
+  }) as Fetch
+  const result = await reconcileDelivery(root, config, { at: AT, apiKey: 'test', fetch })
+  assert.equal(result.screened, 90)
+  assert.deepEqual(sizes.sort(), [['ACM-1', 40], ['ACM-1', 5], ['ACM-2', 40], ['ACM-2', 5]].sort())
 })
