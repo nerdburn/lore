@@ -11,6 +11,8 @@ export interface NoulQuestion {
   criteria?: { true: string; false: string }
 }
 
+const wellFormed = (text: string) => text.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '\uFFFD')
+
 /** One Jev call; returns each question's probability of "yes". */
 export async function jevNouls(
   state: unknown,
@@ -20,7 +22,10 @@ export async function jevNouls(
   const res = await (opts.fetch ?? fetch)(JEV_ENDPOINT, {
     method: 'POST',
     headers: { Authorization: `Bearer ${opts.apiKey}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ model: opts.model ?? JEV_MODEL, state, questions }),
+    // Text cut at a length can end on half of a character pair (an emoji split
+    // in two), which the API refuses as invalid Unicode — and a refused request
+    // is retried unchanged every run (Merrin, 2027-01-02). Replace the half.
+    body: JSON.stringify({ model: opts.model ?? JEV_MODEL, state, questions }, (_key, value) => typeof value === 'string' ? wellFormed(value) : value),
     signal: AbortSignal.timeout(TIMEOUT_MS),
   })
   if (!res.ok) throw new Error(`jev: HTTP ${res.status} ${(await res.text()).slice(0, 200)}`)

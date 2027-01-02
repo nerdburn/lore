@@ -39,3 +39,18 @@ test('Jev client propagates HTTP and network errors for callers to handle', asyn
   const offline = (async () => { throw new Error('network unavailable') }) as Fetch
   await assert.rejects(jevNouls({}, questions, { apiKey: 'test-key', fetch: offline }), /network unavailable/)
 })
+
+test('jev: text cut through a character pair is sent as valid Unicode', async () => {
+  let sent = ''
+  const mock = (async (_url: unknown, init: RequestInit) => {
+    sent = String(init.body)
+    return Response.json({ answers: { q: { noul: 0.5 } } })
+  }) as Fetch
+  const cut = 'Shipped \u{1F680}'.slice(0, -1)
+  await jevNouls({ text: cut, whole: 'ok \u{1F680}' }, { q: { type: 'noul', instructions: { note: cut } } }, { apiKey: 'test', fetch: mock })
+  const body = JSON.parse(sent)
+  assert.equal(body.state.text, 'Shipped \uFFFD')
+  assert.equal(body.state.whole, 'ok \u{1F680}', 'whole pairs are untouched')
+  assert.equal(body.questions.q.instructions.note, 'Shipped \uFFFD')
+  assert.ok(!/\\ud[89a-f]/i.test(sent.replace(/\\ud83d\\ude80/gi, '')), 'no lone half is left in the request')
+})
